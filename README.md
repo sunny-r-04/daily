@@ -9,10 +9,12 @@ Three layouts, switchable from the top-right corner: **Tabs**, **Split** and **T
 
 ## Using it
 
-- Add: type and press Enter. In Fixed, pick a time or type it first (`7:30 Gym`, `9pm Read`).
+- Add: type and press Enter. In Fixed, type a time first (`7:30 Gym`, `9pm Read`) or use the clock button.
 - Complete: click the circle.
-- Edit: click the text (Enter saves, Esc cancels). Click a time to change it.
-- Delete: click the ×. Undo is offered for 5 seconds.
+- Edit: click the text (Enter saves, Esc cancels). Click a time, or the small clock on an untimed task, to change it.
+- Delete: click the ×. Undo is offered for a few seconds and brings back everything deleted while it shows.
+- To Do: "Clear" removes the completed tasks straight away.
+- In Fixed, the next task coming up today is highlighted.
 
 Tasks are stored in the browser on the device you use (localStorage). There is no account and no sync.
 

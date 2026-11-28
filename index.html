@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Daily</title>
-<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#15161a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f3f4f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body data-tab="fixed">
+<body data-tab="fixed" data-layout="A">
 
 <header class="top">
   <div>
@@ -26,8 +26,14 @@
 </header>
 
 <nav class="tabs" aria-label="Lists">
-  <button type="button" data-tab="fixed"><b aria-hidden="true">◷</b>Fixed <span class="badge"></span></button>
-  <button type="button" data-tab="todo"><b aria-hidden="true">☑</b>To Do <span class="badge"></span></button>
+  <button type="button" data-tab="fixed">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    <span>Fixed</span><span class="badge"></span>
+  </button>
+  <button type="button" data-tab="todo">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+    <span>To Do</span><span class="badge"></span>
+  </button>
 </nav>
 
 <main>
@@ -37,7 +43,10 @@
     <form class="add" autocomplete="off">
       <span class="plus" aria-hidden="true">+</span>
       <input name="text" placeholder="Add a fixed task" aria-label="Add a fixed task" enterkeyhint="done" maxlength="200">
-      <input name="time" type="time" aria-label="Time (optional)">
+      <button class="clock" type="button" aria-label="Set a time" title="Set a time">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      </button>
+      <input name="time" type="time" aria-label="Time (optional)" hidden>
     </form>
     <ul class="list timeline"></ul>
   </section>
@@ -50,7 +59,10 @@
       <input name="text" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="200">
     </form>
     <ul class="list"></ul>
-    <button class="done-toggle" type="button" hidden></button>
+    <div class="done-bar" hidden>
+      <button class="done-toggle" type="button"></button>
+      <button class="clear-done" type="button">Clear</button>
+    </div>
     <ul class="list done-list"></ul>
   </section>
 </main>
