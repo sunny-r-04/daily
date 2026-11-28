@@ -52,27 +52,107 @@ const enc = new TextEncoder(), dec = new TextDecoder();
 const b64 = buf => { let s = ""; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
+// Layout of what is stored (v2): the tasks are encrypted with a random data key. That data key is
+// stored wrapped by the PIN key ("pin"), and optionally also by a biometric key ("bio"), so either
+// one can open the data and neither the PIN nor the data key is ever stored in the clear.
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const aes = iv => ({ name: "AES-GCM", iv });
+const readBlob = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)); } catch { return null; } };
+const metaOf = b => ({ salt: b.salt, iter: b.iter, pin: b.pin, ...(b.bio ? { bio: b.bio } : {}) });
+let dekRaw = null;         // raw data key while unlocked (needed to re-wrap it for a new PIN or biometrics)
+
 async function deriveKey(pin, salt, iter) {
   const base = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" },
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
-// Returns { key, meta, state } if the PIN opens the stored data, otherwise null.
+const importDek = raw => crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+async function wrapDek(kek, raw) {
+  const iv = rnd(12);
+  return { iv: b64(iv), key: b64(await crypto.subtle.encrypt(aes(iv), kek, raw)) };
+}
+const unwrapDek = async (kek, w) => new Uint8Array(await crypto.subtle.decrypt(aes(unb64(w.iv)), kek, unb64(w.key)));
+async function finishOpen(blob, raw) {
+  const key = await importDek(raw);
+  const plain = await crypto.subtle.decrypt(aes(unb64(blob.iv)), key, unb64(blob.data));
+  return { key, raw, meta: metaOf(blob), state: normalize(JSON.parse(dec.decode(plain))) };
+}
+// Returns { key, raw, meta, state } if the PIN opens the stored data, otherwise null.
 async function openBlob(pin) {
   try {
-    const blob = JSON.parse(localStorage.getItem(LOCK_KEY));
-    const key = await deriveKey(pin, unb64(blob.salt), blob.iter);
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(blob.iv) }, key, unb64(blob.data));
-    return { key, meta: { salt: blob.salt, iter: blob.iter }, state: normalize(JSON.parse(dec.decode(plain))) };
+    const blob = readBlob();
+    const kek = await deriveKey(pin, unb64(blob.salt), blob.iter);
+    if (blob.v === 1) {
+      // Older format: data encrypted directly with the PIN key. Move it to a data key on first unlock.
+      const plain = await crypto.subtle.decrypt(aes(unb64(blob.iv)), kek, unb64(blob.data));
+      const raw = rnd(32);
+      return { key: await importDek(raw), raw, migrate: true, meta: { salt: blob.salt, iter: blob.iter, pin: await wrapDek(kek, raw) },
+        state: normalize(JSON.parse(dec.decode(plain))) };
+    }
+    return await finishOpen(blob, await unwrapDek(kek, blob.pin));
   } catch { return null; }
 }
 async function writeEncrypted(json) {
   const key = cryptoKey, meta = lockMeta;
   if (!key) return;
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(json));
+  const iv = rnd(12);
+  const data = await crypto.subtle.encrypt(aes(iv), key, enc.encode(json));
   if (cryptoKey !== key) return;   // PIN changed or removed meanwhile
-  localStorage.setItem(LOCK_KEY, JSON.stringify({ v: 1, ...meta, iv: b64(iv), data: b64(data) }));
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ v: 2, ...meta, iv: b64(iv), data: b64(data) }));
+}
+
+// ---------- biometric unlock (Face ID, fingerprint, Windows Hello) ----------
+// Uses the device's built-in passkey authenticator. Its "PRF" feature returns a secret that only a
+// successful face or fingerprint check releases; that secret wraps the data key. Without PRF support
+// biometrics are not offered, because the only alternative would be storing the key unprotected.
+const ua = navigator.userAgent;
+const bioName = /iPhone|iPad/.test(ua) ? "Face ID" : /Macintosh/.test(ua) ? "Touch ID" : /Windows/.test(ua) ? "Windows Hello"
+  : /Android/.test(ua) ? "fingerprint or face" : "biometrics";
+let bioAvailable = false;
+if (canLock && window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable)
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(ok => { bioAvailable = ok; }).catch(() => {});
+
+async function bioKek(secret) {
+  const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: enc.encode("daily-bio-v1") },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function bioSecret(id, salt) {
+  const a = await navigator.credentials.get({ publicKey: {
+    challenge: rnd(32), allowCredentials: [{ type: "public-key", id }], userVerification: "required", timeout: 60000,
+    extensions: { prf: { eval: { first: salt } } } } });
+  const r = a.getClientExtensionResults().prf;
+  return r && r.results && r.results.first ? new Uint8Array(r.results.first) : null;
+}
+async function bioEnable() {
+  const salt = rnd(32);
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: rnd(32), rp: { name: "Daily" },
+    user: { id: rnd(16), name: "Daily tasks", displayName: "Daily tasks" },
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "preferred" },
+    timeout: 60000, extensions: { prf: { eval: { first: salt } } } } });
+  const prf = cred.getClientExtensionResults().prf;
+  if (!prf || (!prf.enabled && !prf.results)) throw new Error("noprf");
+  const id = new Uint8Array(cred.rawId);
+  const secret = prf.results && prf.results.first ? new Uint8Array(prf.results.first) : await bioSecret(id, salt);
+  if (!secret) throw new Error("noprf");
+  const wrapped = await wrapDek(await bioKek(secret), dekRaw);
+  await saveChain;
+  lockMeta = { ...lockMeta, bio: { id: b64(id), salt: b64(salt), ...wrapped } };
+  await writeEncrypted(JSON.stringify(state));
+}
+async function bioDisable() {
+  await saveChain;
+  const { bio, ...rest } = lockMeta;
+  lockMeta = rest;
+  await writeEncrypted(JSON.stringify(state));
+}
+async function bioOpen() {
+  const blob = readBlob();
+  const secret = await bioSecret(unb64(blob.bio.id), unb64(blob.bio.salt));
+  if (!secret) return null;
+  return finishOpen(blob, await unwrapDek(await bioKek(secret), blob.bio));
 }
 
 let saveChain = Promise.resolve();
@@ -444,13 +524,29 @@ function showLockScreen() {
   lockEl.hidden = false;
   lockForm.reset();
   $(".err", lockForm).textContent = "";
+  const blob = readBlob(), bioBtn = $("#bioBtn");
+  bioBtn.hidden = !(blob && blob.bio && window.PublicKeyCredential);
+  bioBtn.textContent = `Unlock with ${bioName}`;
   lockForm.elements.pin.focus();
+}
+
+function enter(opened) {
+  localStorage.removeItem(FAILS_KEY);
+  localStorage.removeItem(KEY);            // never leave a plain copy next to the encrypted one
+  cryptoKey = opened.key; dekRaw = opened.raw; lockMeta = opened.meta; state = opened.state;
+  locked = false;
+  delete document.body.dataset.locked;
+  lockEl.hidden = true;
+  lockForm.reset();
+  if (opened.migrate) save();
+  rollover();
+  render();
 }
 
 async function lockNow() {
   if (!cryptoKey) return;
   await saveChain;
-  cryptoKey = null; lockMeta = null; undoStack = [];
+  cryptoKey = null; dekRaw = null; lockMeta = null; undoStack = [];
   state = normalize(null);
   showLockScreen();
 }
@@ -476,15 +572,19 @@ lockForm.addEventListener("submit", async e => {
     lockForm.elements.pin.focus();
     return;
   }
-  localStorage.removeItem(FAILS_KEY);
-  localStorage.removeItem(KEY);            // never leave a plain copy next to the encrypted one
-  cryptoKey = opened.key; lockMeta = opened.meta; state = opened.state;
-  locked = false;
-  delete document.body.dataset.locked;
-  lockEl.hidden = true;
-  lockForm.reset();
-  rollover();
-  render();
+  enter(opened);
+});
+
+$("#bioBtn").addEventListener("click", async () => {
+  const err = $(".err", lockForm), btn = $("#bioBtn");
+  err.textContent = "";
+  btn.disabled = true;
+  let opened = null, cancelled = false;
+  try { opened = await bioOpen(); } catch (e) { cancelled = e && e.name === "NotAllowedError"; }
+  btn.disabled = false;
+  if (opened) return enter(opened);
+  err.textContent = cancelled ? "" : `${bioName} could not unlock Daily. Enter your PIN instead.`;
+  lockForm.elements.pin.focus();
 });
 
 $("#forgot").addEventListener("click", () => {
@@ -506,9 +606,12 @@ function pinDialog(mode) {
       <p>Daily locks when you close it, and after 2 minutes in the background.</p>
       <div class="menu">
         <button type="button" data-go="lock">Lock now</button>
+        ${lockMeta.bio ? `<button type="button" data-go="bio-off">Turn off ${bioName} unlock</button>`
+          : bioAvailable ? `<button type="button" data-go="bio-on">Unlock with ${bioName}</button>` : ""}
         <button type="button" data-go="change">Change PIN</button>
         <button type="button" data-go="remove">Remove PIN</button>
       </div>
+      <p class="err" role="alert"></p>
       <div class="actions"><button type="button" data-go="close">Close</button></div>`;
   } else {
     const [title, intro, fields, action] = forms[mode];
@@ -524,11 +627,25 @@ function pinDialog(mode) {
 
 $("#lockBtn").addEventListener("click", () => pinDialog(cryptoKey ? "menu" : "set"));
 
-dlgForm.addEventListener("click", e => {
+dlgForm.addEventListener("click", async e => {
   const go = e.target.closest("[data-go]"); if (!go) return;
   const to = go.dataset.go;
   if (to === "close") dlg.close();
   else if (to === "lock") lockNow();
+  else if (to === "bio-on" || to === "bio-off") {
+    const err = $(".err", dlgForm);
+    err.textContent = "";
+    go.disabled = true;
+    try {
+      if (to === "bio-on") await bioEnable(); else await bioDisable();
+      dlg.close();
+      showToast(to === "bio-on" ? `${bioName} unlock is on. Your PIN still works.` : `${bioName} unlock is off.`, false);
+    } catch (ex) {
+      go.disabled = false;
+      err.textContent = ex && ex.name === "NotAllowedError" ? "Cancelled. Nothing was changed."
+        : `This browser or device can't use ${bioName} to unlock Daily. Your PIN still works.`;
+    }
+  }
   else pinDialog(to);
 });
 
@@ -546,19 +663,21 @@ dlgForm.addEventListener("submit", async e => {
   if (mode !== "set" && !(await openBlob(v("cur")))) return fail("Current PIN is wrong.", "cur");
 
   if (mode === "remove") {
-    cryptoKey = null; lockMeta = null;
+    cryptoKey = null; dekRaw = null; lockMeta = null;      // also drops biometric unlock
     localStorage.setItem(KEY, JSON.stringify(state));
     localStorage.removeItem(LOCK_KEY);
   } else {
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    cryptoKey = await deriveKey(v("new"), salt, PBKDF2_ITER);
-    lockMeta = { salt: b64(salt), iter: PBKDF2_ITER };
+    const salt = rnd(16), kek = await deriveKey(v("new"), salt, PBKDF2_ITER);
+    if (mode === "set") { dekRaw = rnd(32); cryptoKey = await importDek(dekRaw); lockMeta = {}; }
+    // Changing the PIN re-wraps the same data key, so biometric unlock keeps working.
+    lockMeta = { ...lockMeta, salt: b64(salt), iter: PBKDF2_ITER, pin: await wrapDek(kek, dekRaw) };
     await writeEncrypted(JSON.stringify(state));
     localStorage.removeItem(KEY);
   }
   dlg.close();
   render();
-  showToast({ set: "PIN set. Daily is now locked when closed.", change: "PIN changed.", remove: "PIN removed." }[mode], false);
+  showToast({ set: bioAvailable ? `PIN set. Tap the padlock to add ${bioName} unlock.` : "PIN set. Daily is now locked when closed.",
+    change: "PIN changed.", remove: "PIN removed." }[mode], false);
 });
 
 // ---------- day change, minute change, auto-lock, other tabs ----------
@@ -584,6 +703,7 @@ addEventListener("storage", async e => {
       if (blob.salt === lockMeta.salt) {
         const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(blob.iv) }, cryptoKey, unb64(blob.data));
         state = normalize(JSON.parse(dec.decode(plain)));
+        lockMeta = metaOf(blob);   // pick up biometric unlock turned on or off in the other tab
         return render();
       }
     } catch {}

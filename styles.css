@@ -257,7 +257,8 @@ body[data-locked] > :not(#lock) { display: none !important; }
 .lock-card input::placeholder { letter-spacing: normal; font-size: 16px; }
 .lock-card input:focus, dialog input:focus { border-color: var(--accent); }
 .primary { height: 46px; padding: 0 16px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.primary:disabled { opacity: .6; cursor: default; }
+.primary:disabled, .secondary:disabled { opacity: .6; cursor: default; }
+.secondary { height: 46px; padding: 0 16px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--card); color: var(--text); font-weight: 600; }
 .link { justify-self: center; color: var(--muted); font-size: 13px; padding: 8px 12px; border-radius: 8px; text-decoration: underline; text-underline-offset: 3px; }
 .err { margin: 0; min-height: 20px; color: var(--danger) !important; font-size: 13px; }
 
