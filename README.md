@@ -14,7 +14,8 @@ Three layouts, switchable from the top-right corner: **Tabs**, **Split** and **T
 - Edit: click the text (Enter saves, Esc cancels). Click a time, or the small clock on an untimed task, to change it.
 - Delete: click the ×. Undo is offered for a few seconds and brings back everything deleted while it shows.
 - To Do: "Clear" removes the completed tasks straight away.
-- In Fixed, the next task coming up today is highlighted.
+- Fixed is grouped by time of day: tasks without a time first ("Any time"), then Morning, Afternoon and Evening. The next task coming up today is highlighted.
+- The Timeline layout adds a progress ring, a line showing the current time, and a streak: the number of days in a row on which every fixed task was ticked.
 
 Tasks are stored in the browser on the device you use (localStorage). There is no account and no sync.
 

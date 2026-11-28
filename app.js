@@ -90,6 +90,10 @@ const isDone = (list, it) => list === "fixed" ? it.doneOn === dayKey() : !!it.do
 function rollover() {
   const today = dayKey();
   if (state.day === today) return false;
+  // Streak: days in a row on which every fixed task was ticked. A skipped or unfinished day resets it.
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const full = state.fixed.length > 0 && state.fixed.every(i => i.doneOn === state.day);
+  state.streak = full && state.day === dayKey(y) ? (state.streak || 0) + 1 : 0;
   state.todo = state.todo.filter(i => !i.done);
   state.day = today;
   save();
@@ -97,9 +101,12 @@ function rollover() {
 }
 
 function fixedSorted() {
-  const k = i => i.time || "99:99";
+  // Tasks without a time come first, then by time of day.
+  const k = i => i.time || "";
   return [...state.fixed].sort((a, b) => k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0);
 }
+
+const timeGroup = t => !t ? "Any time" : t < "12:00" ? "Morning" : t < "17:00" ? "Afternoon" : "Evening";
 
 // "7:30 Gym" or "7am Gym" -> { time: "07:30", text: "Gym" }
 function parseLeadingTime(text) {
@@ -115,13 +122,15 @@ function parseLeadingTime(text) {
 }
 
 // ---------- render ----------
-function rowHtml(list, it, isNext) {
+const nowHtml = mid => `<li class="now${mid ? " mid" : ""}" aria-label="Now, ${fmtTime(nowHM())}"><span>${fmtTime(nowHM())}</span><i></i></li>`;
+
+function rowHtml(list, it, isNext, isPast) {
   const done = isDone(list, it);
   const chk = `<button class="chk" type="button" role="checkbox" aria-checked="${done}" aria-label="Done"></button>`;
   const time = list !== "fixed" ? ""
     : it.time ? `<button class="time" type="button" aria-label="Time ${fmtTime(it.time)}, change">${fmtTime(it.time)}</button>`
     : `<button class="time unset" type="button" aria-label="Set a time" title="Set a time">${ICON.clock}</button>`;
-  return `<li class="row${done ? " done" : ""}${isNext ? " next" : ""}" data-id="${it.id}">
+  return `<li class="row${done ? " done" : ""}${isNext ? " next" : ""}${isPast ? " past" : ""}" data-id="${it.id}">
     ${time}${list === "fixed" ? `<span class="rail">${chk}</span>` : chk}
     <span class="txt" tabindex="0" title="Click to edit">${esc(it.text)}</span>
     <button class="del" type="button" aria-label="Delete" title="Delete">${ICON.x}</button>
@@ -159,8 +168,36 @@ function render() {
     const ul = $(".list", col);
     if (list === "fixed") {
       // The next thing coming up today gets a highlight.
-      const next = items.find(i => i.time && !isDone(list, i) && i.time >= lastMinute);
-      ul.innerHTML = items.map(i => rowHtml(list, i, i === next)).join("")
+      const now = lastMinute, timed = items.filter(i => i.time);
+      const next = timed.find(i => !isDone(list, i) && i.time >= now);
+      const after = timed.find(i => i.time > now);        // the "now" marker sits just before this task
+      // Grouped by time of day: tasks without a time first, then Morning, Afternoon, Evening.
+      let group = "", html = "";
+      for (const i of items) {
+        const g = timeGroup(i.time), newGroup = g !== group;
+        group = g;
+        if (i === after) html += nowHtml(!newGroup);
+        if (newGroup) html += `<li class="group">${g}</li>`;
+        html += rowHtml(list, i, i === next, !!i.time && i.time < now);
+      }
+      if (timed.length && !after) html += nowHtml(false);
+
+      // Timeline header: progress ring, what is next, streak.
+      const hero = $(".hero", col), pct = items.length ? Math.round((done.length / items.length) * 100) : 0;
+      const streak = (state.streak || 0) + (items.length && !left ? 1 : 0);
+      $(".ring .bar", hero).style.strokeDasharray = `${pct} 100`;
+      $(".pct", hero).textContent = `${pct}%`;
+      $(".hero-count", hero).textContent = left ? `${done.length} of ${items.length} done` : "All done today";
+      $(".hero-next", hero).textContent = next ? `Next: ${next.text} · ${fmtTime(next.time)}` : left ? `${left} left today` : "See you tomorrow";
+      hero.classList.toggle("zero", !pct);
+      hero.classList.toggle("complete", !!items.length && !left);
+      const chip = $(".streak", hero);
+      chip.hidden = !streak;
+      chip.textContent = `🔥 ${streak}`;
+      chip.title = `${streak} day${streak === 1 ? "" : "s"} in a row with every fixed task done`;
+      if (streak && items.length) count.textContent += ` · 🔥 ${streak}`;
+
+      ul.innerHTML = html
         || `<li class="empty"><b>Your daily routine</b>Add what you do every day. Ticks reset each morning.<br>Tip: start with a time, like <kbd>7:30 Gym</kbd> or <kbd>9pm Read</kbd>.</li>`;
     } else {
       const open = items.filter(i => !i.done);
@@ -313,6 +350,7 @@ main.addEventListener("click", e => {
     if (list === "fixed") item.doneOn = isDone(list, item) ? null : dayKey();
     else item.done = !item.done;
     commit();
+    if (isDone(list, item)) { const c = $(`.row[data-id="${item.id}"] .chk`); if (c) c.classList.add("pop"); }   // little reward
   } else if (t.closest(".del")) {
     removeItem(list, item);
     commit();

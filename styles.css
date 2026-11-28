@@ -130,13 +130,75 @@ kbd { font: inherit; color: var(--text); background: var(--field); padding: 1px 
   body:not([data-layout="C"]) .row:hover .time.unset, body:not([data-layout="C"]) .time.unset:focus-visible { opacity: .6; }
 }
 
-/* ---------- Fixed rows: timeline with time on the left (C) ---------- */
-body[data-layout="C"] .timeline .row { padding-left: 8px; }
+/* time-of-day group headings in Fixed */
+.group { padding: 14px 18px 4px; font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.group:first-child { padding-top: 6px; }
+
+/* tick reward (all layouts) */
+.chk.pop { animation: pop .45s cubic-bezier(.2, 1.6, .4, 1); }
+@keyframes pop {
+  0% { transform: scale(.6); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 60%, transparent); }
+  60% { transform: scale(1.2); }
+  100% { transform: scale(1); box-shadow: 0 0 0 14px transparent; }
+}
+
+/* ---------- Timeline (C): header with progress ring, next task and streak ---------- */
+.hero, .now { display: none; }
+body[data-layout="C"] .col[data-list="fixed"]:not(.is-empty) .hero { display: flex; align-items: center; gap: 14px; padding: 18px 18px 16px; }
+body[data-layout="C"] .col[data-list="fixed"]:not(.is-empty) :is(.head, .meter) { display: none; }
+.ring-wrap { position: relative; flex: none; width: 68px; height: 68px; }
+.ring { width: 68px; height: 68px; transform: rotate(-90deg); stroke-width: 6; }
+.ring .track { stroke: var(--line); }
+.ring .bar { stroke: var(--accent); stroke-dasharray: 0 100; transition: stroke-dasharray .6s cubic-bezier(.2, .8, .2, 1); }
+.hero.zero .ring .bar { stroke-opacity: 0; }
+.hero.complete .ring { filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 70%, transparent)); }
+.pct { position: absolute; inset: 0; display: grid; place-items: center; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.hero-text { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.hero-count { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.hero.complete .hero-count { color: var(--accent); }
+.hero-next { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.streak { flex: none; font-size: 14px; font-weight: 700; padding: 6px 11px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* ---------- Timeline (C): rows on a rail, time on the left ---------- */
+body[data-layout="C"] .timeline { --rail-x: 106px; padding-bottom: 6px; }   /* 8 pad + 76 time + 10 gap + 12 */
+body[data-layout="C"] .timeline .row { position: relative; padding-left: 8px; min-height: 56px; background: none; }
+body[data-layout="C"] .timeline .row > * { position: relative; z-index: 1; }
 body[data-layout="C"] .timeline :is(.time, .time-edit) { order: 0; }
-body[data-layout="C"] .timeline .time { width: 76px; }
-body[data-layout="C"] .timeline .rail::before { content: ""; position: absolute; left: 10px; top: 0; bottom: 0; width: 2px; background: var(--line); }
-body[data-layout="C"] .timeline .row:first-child .rail::before { top: 50%; }
-body[data-layout="C"] .timeline .row:last-child .rail::before { bottom: 50%; }
+body[data-layout="C"] .timeline .time { width: 76px; font-weight: 600; color: var(--text); }
+body[data-layout="C"] .timeline .time.unset { color: var(--muted); }
+body[data-layout="C"] .timeline .past .time { color: var(--muted); font-weight: 400; }
+body[data-layout="C"] .timeline .rail { width: 26px; }
+body[data-layout="C"] .timeline .chk { width: 26px; height: 26px; border-width: 2px; }
+body[data-layout="C"] .timeline .chk::after { width: 6px; height: 11px; }
+body[data-layout="C"] .timeline .txt { font-size: 17px; }
+/* the rail: grey ahead, accent through finished tasks */
+body[data-layout="C"] .timeline .rail::before { content: ""; position: absolute; left: 12px; top: 0; bottom: 0; width: 2px; background: var(--line); }
+body[data-layout="C"] .timeline .done .rail::before { background: var(--accent); }
+body[data-layout="C"] .timeline .row:first-child .rail::before,
+body[data-layout="C"] .timeline .group + .row .rail::before { top: 50%; }
+body[data-layout="C"] .timeline .row:last-child .rail::before,
+body[data-layout="C"] .timeline .row:has(+ .group) .rail::before { bottom: 50%; }
+body[data-layout="C"] .timeline .done .chk { box-shadow: 0 0 0 4px var(--accent-soft); }
+body[data-layout="C"] .timeline .past:not(.done) .chk { border-style: dashed; }
+/* next up: soft card behind the row and a pulsing node */
+body[data-layout="C"] .timeline .next::before { content: ""; position: absolute; inset: 3px 6px; border-radius: 14px; background: var(--accent-soft); z-index: 0; }
+body[data-layout="C"] .timeline .next .time { color: var(--accent); font-weight: 700; }
+body[data-layout="C"] .timeline .next .txt { font-weight: 600; }
+body[data-layout="C"] .timeline .next .chk { border-color: var(--accent); animation: pulse 2s ease-out infinite; }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  100% { box-shadow: 0 0 0 12px transparent; }
+}
+/* "now" marker: current time, dot on the rail, line across */
+body[data-layout="C"] .timeline .now { display: flex; align-items: center; gap: 10px; position: relative; height: 26px; padding-left: 8px; }
+body[data-layout="C"] .timeline .now span { width: 76px; padding-right: 6px; text-align: right; font-size: 12px; font-weight: 700; color: var(--danger); font-variant-numeric: tabular-nums; white-space: nowrap; }
+body[data-layout="C"] .timeline .now i { position: relative; z-index: 1; flex: none; width: 26px; height: 10px; display: grid; place-items: center; }
+body[data-layout="C"] .timeline .now i::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 22%, transparent); }
+body[data-layout="C"] .timeline .now::after { content: ""; flex: 1; height: 2px; margin: 0 16px 0 -14px; border-radius: 1px; background: linear-gradient(90deg, var(--danger), transparent); }
+body[data-layout="C"] .timeline .now::before { content: ""; position: absolute; left: var(--rail-x); top: 0; height: 50%; width: 2px; background: var(--line); }
+body[data-layout="C"] .timeline .now.mid::before { height: 100%; }
+body[data-layout="C"] .timeline .now:first-child::before { display: none; }
+@media (prefers-reduced-motion: reduce) { .chk.pop, .row.new, body[data-layout="C"] .timeline .next .chk { animation: none; } }
 
 /* ---------- tabs: segmented control on top (A) ---------- */
 .tabs {

@@ -45,6 +45,14 @@
   <section class="col" data-list="fixed" aria-label="Fixed">
     <div class="head"><h2>Fixed</h2><span class="count"></span></div>
     <div class="meter"><i></i></div>
+    <div class="hero">
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="27"/><circle class="bar" cx="32" cy="32" r="27" pathLength="100"/></svg>
+        <span class="pct"></span>
+      </div>
+      <div class="hero-text"><b class="hero-count"></b><span class="hero-next"></span></div>
+      <span class="streak" hidden></span>
+    </div>
     <form class="add" autocomplete="off">
       <span class="plus" aria-hidden="true">+</span>
       <input name="text" placeholder="Add a fixed task" aria-label="Add a fixed task" enterkeyhint="done" maxlength="200">
