@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Daily</title>
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15161a" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-tab="fixed">
+
+<header class="top">
+  <div>
+    <h1>Today</h1>
+    <p id="date"></p>
+  </div>
+  <div class="layouts" role="group" aria-label="Layout">
+    <button type="button" data-layout="A" title="Classic tabs">Tabs</button>
+    <button type="button" data-layout="B" title="Side by side">Split</button>
+    <button type="button" data-layout="C" title="Day timeline">Timeline</button>
+  </div>
+</header>
+
+<nav class="tabs" aria-label="Lists">
+  <button type="button" data-tab="fixed"><b aria-hidden="true">◷</b>Fixed <span class="badge"></span></button>
+  <button type="button" data-tab="todo"><b aria-hidden="true">☑</b>To Do <span class="badge"></span></button>
+</nav>
+
+<main>
+  <section class="col" data-list="fixed" aria-label="Fixed">
+    <div class="head"><h2>Fixed</h2><span class="count"></span></div>
+    <div class="meter"><i></i></div>
+    <form class="add" autocomplete="off">
+      <span class="plus" aria-hidden="true">+</span>
+      <input name="text" placeholder="Add a fixed task" aria-label="Add a fixed task" enterkeyhint="done" maxlength="200">
+      <input name="time" type="time" aria-label="Time (optional)">
+    </form>
+    <ul class="list timeline"></ul>
+  </section>
+
+  <section class="col" data-list="todo" aria-label="To Do">
+    <div class="head"><h2>To Do</h2><span class="count"></span></div>
+    <div class="meter"><i></i></div>
+    <form class="add" autocomplete="off">
+      <span class="plus" aria-hidden="true">+</span>
+      <input name="text" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="200">
+    </form>
+    <ul class="list"></ul>
+    <button class="done-toggle" type="button" hidden></button>
+    <ul class="list done-list"></ul>
+  </section>
+</main>
+
+<div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+<script src="app.js"></script>
+</body>
+</html>
