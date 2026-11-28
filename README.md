@@ -9,7 +9,7 @@ Three layouts, switchable from the top-right corner: **Tabs**, **Split** and **T
 
 ## Using it
 
-- Add: type and press Enter. In Fixed, type a time first (`7:30 Gym`, `9pm Read`) or use the clock button.
+- Add: type and press Enter or the Add button. In Fixed, type a time first (`7:30 Gym`, `9pm Read`) or use the clock button; the time that was understood is shown before you add. New To Dos go to the top.
 - Complete: click the circle.
 - Edit: click the text (Enter saves, Esc cancels). Click a time, or the small clock on an untimed task, to change it.
 - Delete: click the ×. Undo is offered for a few seconds and brings back everything deleted while it shows.
@@ -17,6 +17,17 @@ Three layouts, switchable from the top-right corner: **Tabs**, **Split** and **T
 - In Fixed, the next task coming up today is highlighted.
 
 Tasks are stored in the browser on the device you use (localStorage). There is no account and no sync.
+
+## PIN lock
+
+The padlock in the top-right corner sets a PIN of 4 to 12 digits.
+
+- With a PIN set, Daily asks for it every time it is opened, and locks after 2 minutes in the background.
+- The tasks are stored encrypted (AES-GCM, key derived from the PIN with PBKDF2, 600,000 rounds). The PIN itself is never stored, so the lock cannot be skipped by reading the browser's storage.
+- After 5 wrong tries there is a growing wait before the next try.
+- A forgotten PIN cannot be recovered. "Forgot PIN?" erases the tasks on that device and removes the PIN.
+- A short PIN can still be guessed by someone who copies the stored data and tries every combination on their own machine. Use 6 or more digits if that matters to you.
+- The PIN lock needs HTTPS (or localhost); it is not offered when the page is opened as a file.
 
 ## Running it
 

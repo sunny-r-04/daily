@@ -1,9 +1,14 @@
 // Daily: two lists.
 //   Fixed = daily routine, optional time, ticks reset every day.
 //   To Do = one-off tasks; finished ones are cleared the next day, unfinished ones carry over.
-// Data lives in localStorage on this device.
+// Data lives in localStorage on this device. With a PIN set it is stored encrypted (see "PIN lock").
 
-const KEY = "daily.v1";
+const KEY = "daily.v1";          // plain data (no PIN)
+const LOCK_KEY = "daily.lock";   // encrypted data (PIN set)
+const FAILS_KEY = "daily.lockfails";
+const PBKDF2_ITER = 600000;
+const AUTOLOCK_MS = 2 * 60 * 1000;
+
 const $ = (s, r = document) => r.querySelector(s);
 const pad = n => String(n).padStart(2, "0");
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -22,16 +27,61 @@ const ICON = {
 // ---------- state ----------
 // Layouts: A = classic tabs, B = side by side, C = day timeline.
 const LAYOUTS = ["A", "B", "C"];
-function load() {
-  let s = null;
-  try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
+function normalize(s) {
   if (!s || !Array.isArray(s.fixed) || !Array.isArray(s.todo))
     s = { fixed: [], todo: [], day: dayKey(), tab: "fixed", showDone: true };
   if (!LAYOUTS.includes(s.layout)) s.layout = "A";
   return s;
 }
-let state = load();
-const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+function loadPlain() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
+  return normalize(s);
+}
+let state = normalize(null);
+let locked = false;        // lock screen is showing; nothing is in memory
+let cryptoKey = null;      // AES key while unlocked with a PIN
+let lockMeta = null;       // { salt, iter } of the current PIN
+
+// ---------- PIN lock: storage ----------
+// The PIN is never stored. It is stretched with PBKDF2 into an AES-GCM key, and the task data is
+// kept only in encrypted form, so the lock cannot be skipped by reading the browser's storage.
+const canLock = !!(window.crypto && crypto.subtle);
+const hasLock = () => localStorage.getItem(LOCK_KEY) !== null;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = buf => { let s = ""; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function deriveKey(pin, salt, iter) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: iter, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+// Returns { key, meta, state } if the PIN opens the stored data, otherwise null.
+async function openBlob(pin) {
+  try {
+    const blob = JSON.parse(localStorage.getItem(LOCK_KEY));
+    const key = await deriveKey(pin, unb64(blob.salt), blob.iter);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(blob.iv) }, key, unb64(blob.data));
+    return { key, meta: { salt: blob.salt, iter: blob.iter }, state: normalize(JSON.parse(dec.decode(plain))) };
+  } catch { return null; }
+}
+async function writeEncrypted(json) {
+  const key = cryptoKey, meta = lockMeta;
+  if (!key) return;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(json));
+  if (cryptoKey !== key) return;   // PIN changed or removed meanwhile
+  localStorage.setItem(LOCK_KEY, JSON.stringify({ v: 1, ...meta, iv: b64(iv), data: b64(data) }));
+}
+
+let saveChain = Promise.resolve();
+function save() {
+  if (locked) return;
+  if (!cryptoKey) { localStorage.setItem(KEY, JSON.stringify(state)); return; }
+  const json = JSON.stringify(state);
+  saveChain = saveChain.then(() => writeEncrypted(json)).catch(() => {});
+}
 
 // A fixed task is done only if it was ticked today, so it resets by itself at midnight.
 const isDone = (list, it) => list === "fixed" ? it.doneOn === dayKey() : !!it.done;
@@ -80,6 +130,7 @@ function rowHtml(list, it, isNext) {
 
 let lastMinute = "";
 function render() {
+  if (locked) return;
   // Remember which control had focus so keyboard users keep their place.
   const a = document.activeElement, row = a && a.closest && a.closest(".row");
   const keep = row && { id: row.dataset.id, cls: ["chk", "del", "txt", "time"].find(c => a.classList.contains(c)) };
@@ -89,7 +140,8 @@ function render() {
   document.body.dataset.layout = state.layout;
   for (const b of document.querySelectorAll(".layouts button"))
     b.setAttribute("aria-pressed", b.dataset.layout === state.layout);
-  $("#date").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const len = matchMedia("(max-width: 479px)").matches ? "short" : "long";   // keep the date on one line on phones
+  $("#date").textContent = new Date().toLocaleDateString(undefined, { weekday: len, month: len, day: "numeric" });
 
   for (const list of ["fixed", "todo"]) {
     const col = $(`.col[data-list="${list}"]`);
@@ -125,6 +177,12 @@ function render() {
   for (const b of document.querySelectorAll(".tabs button"))
     b.setAttribute("aria-current", b.dataset.tab === state.tab);
 
+  const lockBtn = $("#lockBtn"), on = !!cryptoKey;
+  lockBtn.hidden = !canLock;
+  lockBtn.classList.toggle("on", on);
+  lockBtn.title = on ? "PIN lock is on" : "Set a PIN";
+  lockBtn.setAttribute("aria-label", lockBtn.title);
+
   if (keep && keep.cls) { const el = $(`.row[data-id="${keep.id}"] .${keep.cls}`); if (el) el.focus(); }
 }
 
@@ -140,27 +198,33 @@ for (const ev of ["pointerup", "pointercancel"])
   }, 60), true);
 const renderSoon = () => { if (pointerDown) renderPending = true; else render(); };
 
-// ---------- undo toast (covers every delete made while it is showing) ----------
+// ---------- toast: plain messages, and Undo for every delete made while it is showing ----------
 let undoStack = [], toastTimer;
+function showToast(text, withUndo) {
+  const t = $("#toast");
+  $("span", t).textContent = text;
+  $("button", t).hidden = !withUndo;
+  t.classList.toggle("plain", !withUndo);
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, withUndo ? 6000 : 2500);
+}
+function hideToast() { clearTimeout(toastTimer); $("#toast").hidden = true; undoStack = []; }
 function removeItem(list, item) {
   const index = state[list].indexOf(item);
   state[list].splice(index, 1);
   undoStack.push({ list, item, index });
 }
 function showUndo() {
-  const t = $("#toast"), n = undoStack.length;
-  $("span", t).textContent = n === 1 ? `Deleted "${undoStack[0].item.text}"` : `Deleted ${n} tasks`;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; undoStack = []; }, 6000);
+  const n = undoStack.length;
+  showToast(n === 1 ? `Deleted "${undoStack[0].item.text}"` : `Deleted ${n} tasks`, true);
 }
 $("#toast button").addEventListener("click", () => {
   while (undoStack.length) {
     const u = undoStack.pop();
     state[u.list].splice(Math.min(u.index, state[u.list].length), 0, u.item);
   }
-  clearTimeout(toastTimer);
-  $("#toast").hidden = true;
+  hideToast();
   commit();
 });
 
@@ -172,6 +236,7 @@ const ctx = el => {
 
 function editText(el) {
   el.contentEditable = "true";
+  el.setAttribute("enterkeyhint", "done");
   el.focus();
   const r = document.createRange();
   r.selectNodeContents(el); r.collapse(false);
@@ -188,27 +253,42 @@ function editTime(btn, item) {
   if (matchMedia("(hover: none)").matches) try { input.showPicker(); } catch {}
 }
 
-// ---------- events ----------
+// ---------- adding ----------
 const main = $("main");
+
+// Show the time that was understood while typing "7:30 Gym", before the task is added.
+function updateParsed(form) {
+  const chip = $(".parsed", form);
+  if (!chip) return;
+  const { time } = form.elements.time.value ? { time: "" } : parseLeadingTime(form.elements.text.value.trim());
+  chip.hidden = !time;
+  chip.textContent = time ? fmtTime(time) : "";
+}
+main.addEventListener("input", e => { if (e.target.form && e.target.form.classList.contains("add")) updateParsed(e.target.form); });
 
 main.addEventListener("submit", e => {
   e.preventDefault();
   const form = e.target, list = form.closest(".col").dataset.list;
   let text = form.elements.text.value.trim();
-  if (!text) { form.elements.text.focus(); return; }
+  if (!text) { form.reset(); form.elements.text.focus(); return; }
+  const id = newId();
   if (list === "fixed") {
     let time = form.elements.time.value;
     if (!time) ({ text, time } = parseLeadingTime(text));
-    state.fixed.push({ id: newId(), text, time, doneOn: null });
+    state.fixed.push({ id, text, time, doneOn: null });
     form.elements.time.hidden = true; $(".clock", form).hidden = false;
   } else {
-    state.todo.push({ id: newId(), text, done: false });
+    state.todo.unshift({ id, text, done: false });   // newest on top, right under the add bar
   }
   form.reset();
+  updateParsed(form);
   commit();
+  const row = $(`.row[data-id="${id}"]`);
+  if (row) row.classList.add("new");                 // brief highlight so you can see where it went
   form.elements.text.focus();
 });
 
+// ---------- list events ----------
 main.addEventListener("click", e => {
   const t = e.target;
   if (t.closest(".done-toggle")) { state.showDone = !state.showDone; return commit(); }
@@ -221,6 +301,7 @@ main.addEventListener("click", e => {
   if (clock) {
     const input = clock.form.elements.time;
     clock.hidden = true; input.hidden = false; input.focus();
+    updateParsed(clock.form);
     if (matchMedia("(hover: none)").matches) try { input.showPicker(); } catch {}
     return;
   }
@@ -280,7 +361,7 @@ main.addEventListener("keydown", e => {
 
 main.addEventListener("focusout", e => {
   const t = e.target;
-  if (!t.isConnected) return;
+  if (!t.isConnected || locked) return;
   if (t.isContentEditable) {
     // Text: Enter saves, Escape cancels, emptying the text keeps the old one.
     const { item } = ctx(t);
@@ -298,6 +379,7 @@ main.addEventListener("focusout", e => {
     renderSoon();
   } else if (t.name === "time" && t.form && !t.value) {
     t.hidden = true; $(".clock", t.form).hidden = false;
+    updateParsed(t.form);
   }
 });
 
@@ -311,17 +393,168 @@ $(".layouts").addEventListener("click", e => {
   if (b) { state.layout = b.dataset.layout; commit(); }
 });
 
-// ---------- day change, minute change, other tabs, offline ----------
+// ---------- PIN lock: screens ----------
+const lockEl = $("#lock"), lockForm = $("#lock form"), dlg = $("#pinDialog"), dlgForm = $("#pinDialog form");
+const PIN_OK = /^\d{4,12}$/;
+
+function showLockScreen() {
+  locked = true;
+  document.body.dataset.locked = "";
+  for (const ul of document.querySelectorAll(".list")) ul.innerHTML = "";   // nothing readable left in the page
+  if (dlg.open) dlg.close();
+  $("#toast").hidden = true;
+  lockEl.hidden = false;
+  lockForm.reset();
+  $(".err", lockForm).textContent = "";
+  lockForm.elements.pin.focus();
+}
+
+async function lockNow() {
+  if (!cryptoKey) return;
+  await saveChain;
+  cryptoKey = null; lockMeta = null; undoStack = [];
+  state = normalize(null);
+  showLockScreen();
+}
+
+const fails = () => { try { return JSON.parse(localStorage.getItem(FAILS_KEY)) || { n: 0, until: 0 }; } catch { return { n: 0, until: 0 }; } };
+
+lockForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const err = $(".err", lockForm), btn = $(".primary", lockForm), pin = lockForm.elements.pin.value;
+  const f = fails(), wait = Math.ceil((f.until - Date.now()) / 1000);
+  if (wait > 0) { err.textContent = `Too many wrong tries. Try again in ${wait} seconds.`; return; }
+  if (!pin) return;
+  btn.disabled = true; btn.textContent = "Unlocking…";
+  const opened = await openBlob(pin);
+  btn.disabled = false; btn.textContent = "Unlock";
+  if (!opened) {
+    // After 5 wrong tries, each further one adds a growing wait (30s, 1m, 2m ... up to 15m).
+    f.n++;
+    f.until = f.n >= 5 ? Date.now() + Math.min(30 * 2 ** (f.n - 5), 900) * 1000 : 0;
+    localStorage.setItem(FAILS_KEY, JSON.stringify(f));
+    err.textContent = f.until ? `Wrong PIN. Try again in ${Math.ceil((f.until - Date.now()) / 1000)} seconds.` : "Wrong PIN.";
+    lockForm.elements.pin.value = "";
+    lockForm.elements.pin.focus();
+    return;
+  }
+  localStorage.removeItem(FAILS_KEY);
+  localStorage.removeItem(KEY);            // never leave a plain copy next to the encrypted one
+  cryptoKey = opened.key; lockMeta = opened.meta; state = opened.state;
+  locked = false;
+  delete document.body.dataset.locked;
+  lockEl.hidden = true;
+  lockForm.reset();
+  rollover();
+  render();
+});
+
+$("#forgot").addEventListener("click", () => {
+  if (!confirm("A forgotten PIN cannot be recovered.\n\nErase all tasks on this device and remove the PIN? This cannot be undone.")) return;
+  localStorage.removeItem(LOCK_KEY); localStorage.removeItem(KEY); localStorage.removeItem(FAILS_KEY);
+  location.reload();
+});
+
+function pinDialog(mode) {
+  const field = (name, label) => `<label>${label}<input name="${name}" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off"></label>`;
+  const forms = {
+    set: ["Set a PIN", "Daily will ask for this PIN every time it is opened, and your tasks will be stored encrypted on this device.",
+      field("new", "New PIN (4 to 12 digits)") + field("again", "Repeat PIN"), "Set PIN"],
+    change: ["Change PIN", "", field("cur", "Current PIN") + field("new", "New PIN (4 to 12 digits)") + field("again", "Repeat new PIN"), "Change PIN"],
+    remove: ["Remove PIN", "Your tasks will no longer be locked or encrypted.", field("cur", "Current PIN"), "Remove PIN"],
+  };
+  if (mode === "menu") {
+    dlgForm.innerHTML = `<h2>PIN lock is on</h2>
+      <p>Daily locks when you close it, and after 2 minutes in the background.</p>
+      <div class="menu">
+        <button type="button" data-go="lock">Lock now</button>
+        <button type="button" data-go="change">Change PIN</button>
+        <button type="button" data-go="remove">Remove PIN</button>
+      </div>
+      <div class="actions"><button type="button" data-go="close">Close</button></div>`;
+  } else {
+    const [title, intro, fields, action] = forms[mode];
+    dlgForm.innerHTML = `<h2>${title}</h2>${intro ? `<p>${intro}</p>` : ""}${fields}
+      ${mode === "set" ? `<p class="warn">A forgotten PIN cannot be recovered. The only way back in is to erase your tasks.</p>` : ""}
+      <p class="err" role="alert"></p>
+      <div class="actions"><button type="button" data-go="close">Cancel</button><button class="primary" type="submit">${action}</button></div>`;
+  }
+  dlgForm.dataset.mode = mode;
+  if (!dlg.open) dlg.showModal();
+  const first = $("input", dlgForm); if (first) first.focus();
+}
+
+$("#lockBtn").addEventListener("click", () => pinDialog(cryptoKey ? "menu" : "set"));
+
+dlgForm.addEventListener("click", e => {
+  const go = e.target.closest("[data-go]"); if (!go) return;
+  const to = go.dataset.go;
+  if (to === "close") dlg.close();
+  else if (to === "lock") lockNow();
+  else pinDialog(to);
+});
+
+dlgForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  const mode = dlgForm.dataset.mode, v = n => (dlgForm.elements[n] ? dlgForm.elements[n].value : "");
+  const btn = $(".primary", dlgForm), label = btn.textContent;
+  const fail = (msg, name) => { $(".err", dlgForm).textContent = msg; btn.disabled = false; btn.textContent = label; if (dlgForm.elements[name]) dlgForm.elements[name].focus(); };
+  if (mode !== "remove") {
+    if (!PIN_OK.test(v("new"))) return fail("Use 4 to 12 digits.", "new");
+    if (v("new") !== v("again")) return fail("The two PINs do not match.", "again");
+  }
+  btn.disabled = true; btn.textContent = "Working…";
+  await saveChain;
+  if (mode !== "set" && !(await openBlob(v("cur")))) return fail("Current PIN is wrong.", "cur");
+
+  if (mode === "remove") {
+    cryptoKey = null; lockMeta = null;
+    localStorage.setItem(KEY, JSON.stringify(state));
+    localStorage.removeItem(LOCK_KEY);
+  } else {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    cryptoKey = await deriveKey(v("new"), salt, PBKDF2_ITER);
+    lockMeta = { salt: b64(salt), iter: PBKDF2_ITER };
+    await writeEncrypted(JSON.stringify(state));
+    localStorage.removeItem(KEY);
+  }
+  dlg.close();
+  render();
+  showToast({ set: "PIN set. Daily is now locked when closed.", change: "PIN changed.", remove: "PIN removed." }[mode], false);
+});
+
+// ---------- day change, minute change, auto-lock, other tabs ----------
 function tick() {
+  if (locked) return;
   const editing = document.activeElement && document.activeElement.matches("[contenteditable], .time-edit");
   const rolled = rollover();
   if ((rolled || nowHM() !== lastMinute) && !editing) render();
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (cryptoKey && hiddenAt && Date.now() - hiddenAt >= AUTOLOCK_MS) lockNow(); else tick();
+});
 setInterval(tick, 20000);
-addEventListener("storage", e => { if (e.key === KEY) { state = load(); render(); } });
+addEventListener("storage", async e => {
+  if (e.key === KEY && !cryptoKey && !locked && e.newValue) { state = loadPlain(); render(); }
+  if (e.key !== LOCK_KEY) return;
+  // Another tab saved with the same PIN: take its data. Anything else (PIN set, changed, removed): start over.
+  if (cryptoKey && e.newValue) {
+    try {
+      const blob = JSON.parse(e.newValue);
+      if (blob.salt === lockMeta.salt) {
+        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(blob.iv) }, cryptoKey, unb64(blob.data));
+        state = normalize(JSON.parse(dec.decode(plain)));
+        return render();
+      }
+    } catch {}
+  }
+  location.reload();
+});
 
-rollover();
-render();
+// ---------- start ----------
+if (hasLock() && canLock) showLockScreen();
+else { state = loadPlain(); rollover(); render(); }
 
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");

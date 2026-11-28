@@ -1,5 +1,5 @@
 // Network first, cache as the offline fallback.
-const CACHE = "daily-v2";
+const CACHE = "daily-v3";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

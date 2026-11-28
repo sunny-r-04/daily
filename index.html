@@ -18,10 +18,15 @@
     <h1>Today</h1>
     <p id="date"></p>
   </div>
-  <div class="layouts" role="group" aria-label="Layout">
-    <button type="button" data-layout="A" title="Classic tabs">Tabs</button>
-    <button type="button" data-layout="B" title="Side by side">Split</button>
-    <button type="button" data-layout="C" title="Day timeline">Timeline</button>
+  <div class="tools">
+    <div class="layouts" role="group" aria-label="Layout">
+      <button type="button" data-layout="A" title="Classic tabs">Tabs</button>
+      <button type="button" data-layout="B" title="Side by side">Split</button>
+      <button type="button" data-layout="C" title="Day timeline">Timeline</button>
+    </div>
+    <button id="lockBtn" type="button" aria-label="Set a PIN" title="Set a PIN" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path class="shackle" d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>
+    </button>
   </div>
 </header>
 
@@ -43,10 +48,12 @@
     <form class="add" autocomplete="off">
       <span class="plus" aria-hidden="true">+</span>
       <input name="text" placeholder="Add a fixed task" aria-label="Add a fixed task" enterkeyhint="done" maxlength="200">
+      <span class="parsed" title="Time understood from what you typed" hidden></span>
       <button class="clock" type="button" aria-label="Set a time" title="Set a time">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       </button>
       <input name="time" type="time" aria-label="Time (optional)" hidden>
+      <button class="go" type="submit">Add</button>
     </form>
     <ul class="list timeline"></ul>
   </section>
@@ -57,6 +64,7 @@
     <form class="add" autocomplete="off">
       <span class="plus" aria-hidden="true">+</span>
       <input name="text" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="200">
+      <button class="go" type="submit">Add</button>
     </form>
     <ul class="list"></ul>
     <div class="done-bar" hidden>
@@ -68,6 +76,22 @@
 </main>
 
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+<!-- PIN: set / change / remove -->
+<dialog id="pinDialog"><form autocomplete="off"></form></dialog>
+
+<!-- Lock screen, shown instead of the app while a PIN is set and not yet entered -->
+<div id="lock" hidden>
+  <form class="lock-card" autocomplete="off">
+    <img src="icon-192.png" alt="" width="64" height="64">
+    <h2>Daily is locked</h2>
+    <p>Enter your PIN to see your tasks.</p>
+    <input name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" aria-label="PIN" placeholder="PIN">
+    <button class="primary" type="submit">Unlock</button>
+    <p class="err" role="alert"></p>
+    <button class="link" type="button" id="forgot">Forgot PIN?</button>
+  </form>
+</div>
 
 <script src="app.js"></script>
 </body>

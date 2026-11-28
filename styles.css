@@ -1,14 +1,14 @@
 :root {
   --bg: #f3f4f7; --card: #ffffff; --text: #1a1c20; --muted: #6f7480;
   --line: #e5e7ec; --field: #f3f4f7; --hover: rgba(20, 25, 40, .04);
-  --accent: #3b5bdb; --accent-soft: #edf1ff; --danger: #d6336c;
+  --accent: #3b5bdb; --accent-soft: #edf1ff; --on-accent: #ffffff; --danger: #d6336c;
   --shadow: 0 1px 2px rgba(20, 25, 40, .05), 0 4px 16px rgba(20, 25, 40, .04);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #131417; --card: #1d1f24; --text: #eceef2; --muted: #9096a1;
     --line: #2b2e35; --field: #26292f; --hover: rgba(255, 255, 255, .04);
-    --accent: #8b9dff; --accent-soft: #262b45; --danger: #ff6b9a;
+    --accent: #8b9dff; --accent-soft: #262b45; --on-accent: #10131f; --danger: #ff6b9a;
     --shadow: none;
   }
 }
@@ -34,8 +34,14 @@ body[data-layout="B"] { --w: 1000px; }
 body[data-layout="C"] { --w: 480px; }
 .top { max-width: var(--w); margin: 0 auto; padding: 28px 20px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
-.top p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
+.top p { margin: 2px 0 0; color: var(--muted); font-size: 14px; white-space: nowrap; }
 main { max-width: var(--w); margin: 0 auto; padding: 0 16px 40px; display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
+
+.tools { display: flex; align-items: center; gap: 6px; flex: none; }
+#lockBtn { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); }
+#lockBtn.on { color: var(--accent); }
+#lockBtn.on .shackle { d: path("M8 11V7a4 4 0 0 1 8 0v4"); }
+@media (hover: hover) { #lockBtn:hover { background: var(--line); color: var(--text); } }
 
 /* layout switcher */
 .layouts { display: inline-flex; flex: none; background: var(--line); padding: 3px; border-radius: 10px; }
@@ -67,6 +73,11 @@ body[data-layout="B"] .is-empty .head { padding-bottom: 12px; }
 .add input[name="text"] { flex: 1; min-width: 0; height: 100%; }
 .add input[type="time"] { flex: none; color: var(--text); font-size: 14px; margin-right: 6px; }
 .add .clock { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; color: var(--muted); }
+.add .parsed { flex: none; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); padding: 4px 8px; border-radius: 7px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.add .go { flex: none; height: 36px; padding: 0 14px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 600; }
+.add input[name="text"]:placeholder-shown ~ .go { display: none; }   /* Add appears once you type */
+.row.new { animation: flash 1.6s ease-out; }
+@keyframes flash { 0%, 35% { background: var(--accent-soft); } 100% { background: transparent; } }
 
 /* ---------- rows ---------- */
 .row { display: flex; align-items: center; gap: 10px; padding: 0 8px 0 18px; min-height: 48px; }
@@ -166,6 +177,42 @@ body[data-layout="C"] #toast { bottom: calc(74px + env(safe-area-inset-bottom));
 #toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #toast button { flex: none; color: #a8b7ff; font-weight: 600; padding: 9px 12px; border-radius: 8px; }
 #toast button:hover { background: rgba(255, 255, 255, .1); }
+
+#toast.plain { padding: 12px 16px; }
+
+/* ---------- PIN: lock screen and dialog ---------- */
+body[data-locked] > :not(#lock) { display: none !important; }
+#lock { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+.lock-card { width: min(320px, 100%); display: grid; gap: 12px; text-align: center; justify-items: stretch; }
+.lock-card img { justify-self: center; border-radius: 16px; margin-bottom: 4px; }
+.lock-card h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
+.lock-card p { margin: 0; color: var(--muted); font-size: 14px; }
+.lock-card input, dialog input {
+  height: 48px; border-radius: 12px; padding: 0 14px; background: var(--card); border: 1.5px solid var(--line);
+  font-size: 20px; letter-spacing: .3em; width: 100%;
+}
+.lock-card input { text-align: center; margin-top: 8px; }
+.lock-card input::placeholder { letter-spacing: normal; font-size: 16px; }
+.lock-card input:focus, dialog input:focus { border-color: var(--accent); }
+.primary { height: 46px; padding: 0 16px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.primary:disabled { opacity: .6; cursor: default; }
+.link { justify-self: center; color: var(--muted); font-size: 13px; padding: 8px 12px; border-radius: 8px; text-decoration: underline; text-underline-offset: 3px; }
+.err { margin: 0; min-height: 20px; color: var(--danger) !important; font-size: 13px; }
+
+dialog { border: 0; border-radius: 18px; padding: 22px; width: min(380px, calc(100vw - 32px)); background: var(--card); color: var(--text); box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+dialog::backdrop { background: rgba(10, 12, 18, .55); }
+dialog h2 { margin: 0 0 6px; font-size: 19px; }
+dialog p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+dialog label { display: grid; gap: 6px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+dialog input { background: var(--field); }
+dialog .warn { margin-top: 14px; font-size: 13px; padding: 10px 12px; border-radius: 10px; background: var(--field); }
+dialog .err { margin-top: 10px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.actions button { height: 42px; padding: 0 16px; border-radius: 10px; font-weight: 600; }
+.actions button:not(.primary) { color: var(--muted); }
+.menu { display: grid; gap: 8px; margin-top: 16px; }
+.menu button { height: 46px; padding: 0 14px; border-radius: 10px; background: var(--field); text-align: left; font-weight: 600; }
+@media (hover: hover) { .menu button:hover, .actions button:not(.primary):hover { background: var(--line); color: var(--text); } }
 
 /* ---------- phone ---------- */
 @media (max-width: 719px) {
