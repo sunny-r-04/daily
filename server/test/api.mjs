@@ -14,18 +14,21 @@ const id = rand(24), secret = rand(40);
 const sub = { endpoint: "https://push.example.invalid/abc", keys: { p256dh: "BPk", auth: "abc" } };
 const nowMin = () => { const d = new Date(); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
 const m = nowMin();
-const A = { id: "aaa1", text: "Drink water", kind: "every", every: 15, start: m, end: Math.min(1439, m + 30) };
-const B = { id: "bbb2", text: "Stretch", kind: "every", every: 15, start: m, end: Math.min(1439, m + 30) };
-const past = { id: "ccc3", text: "Earlier today", kind: "at", time: Math.max(0, m - 60), lead: 0 };
+const ENC = c => c.repeat(60);   // stands in for device-encrypted text
+const A = { id: "aaa1", enc: ENC("A"), kind: "every", every: 15, start: m, end: Math.min(1439, m + 30) };
+const B = { id: "bbb2", enc: ENC("B"), kind: "every", every: 15, start: m, end: Math.min(1439, m + 30) };
+const past = { id: "ccc3", enc: ENC("C"), kind: "at", time: Math.max(0, m - 60), lead: 0 };
 const day = new Date().toISOString().slice(0, 10);
 
 await call("DELETE", "/debug/outbox");
 ok("public key is served", ((await call("GET", "/vapid")).json.key || "").length > 80);
-const c = await call("GET", "/vapid", null, null, "https://sunny-r-04.github.io");
-ok("CORS allows the app's site", c.headers.get("access-control-allow-origin") === "https://sunny-r-04.github.io");
-ok("CORS does not echo other sites", (await call("GET", "/vapid", null, null, "https://evil.example")).headers.get("access-control-allow-origin") !== "https://evil.example");
+const c = await call("GET", "/vapid", null, null, "https://evil.example");
+ok("no other site may call the API from a browser", c.headers.get("access-control-allow-origin") === null);
+ok("hardening headers on API responses", c.headers.get("x-content-type-options") === "nosniff" && c.headers.get("cache-control") === "no-store" && /default-src 'none'/.test(c.headers.get("content-security-policy") || ""));
 
 ok("no secret -> 401", (await call("PUT", `/d/${id}`, { sub, tz: "UTC", reminders: [A] })).status === 401);
+ok("plain reminder text is refused", (await call("PUT", `/d/${id}`, { sub, tz: "UTC", reminders: [{ ...A, enc: undefined, text: "Drink water" }] }, secret)).status === 400);
+ok("plain text next to ciphertext is refused", (await call("PUT", `/d/${id}`, { sub, tz: "UTC", reminders: [{ ...A, text: "Drink water" }] }, secret)).status === 400);
 ok("bad reminder -> 400", (await call("PUT", `/d/${id}`, { sub, tz: "UTC", reminders: [{ ...A, every: 1 }] }, secret)).status === 400);
 ok("bad time zone -> 400", (await call("PUT", `/d/${id}`, { sub, tz: "Mars/Olympus", reminders: [A] }, secret)).status === 400);
 ok("non-https push address -> 400", (await call("PUT", `/d/${id}`, { sub: { ...sub, endpoint: "http://x.test/a" }, tz: "UTC", reminders: [A] }, secret)).status === 400);
@@ -36,11 +39,16 @@ ok("someone else's secret is refused", (await call("PUT", `/d/${id}`, { sub, tz:
 
 await call("GET", "/debug/tick");
 let box = (await call("GET", "/debug/outbox")).json;
-ok("due reminder is pushed with its text", box.length === 1 && box[0].rid === "aaa1" && box[0].slot === 0 && box[0].text === "Drink water" && box[0].day === day, JSON.stringify(box.map(b => b.rid + ":" + b.slot)));
+ok("due reminder is pushed, carrying only ciphertext", box.length === 1 && box[0].rid === "aaa1" && box[0].slot === 0 && box[0].enc === ENC("A") && !("text" in box[0]) && box[0].day === day, JSON.stringify(box.map(b => b.rid + ":" + b.slot)));
 ok("already-ticked reminder is not pushed", !box.some(b => b.rid === "bbb2"));
 ok("a reminder added after its time does not fire late", !box.some(b => b.rid === "ccc3"));
 await call("GET", "/debug/tick");
 ok("no duplicate on the next minute run", (await call("GET", "/debug/outbox")).json.length === 1);
+
+// renaming a reminder (new ciphertext, same schedule) must not make it fire again
+r = await call("PUT", `/d/${id}`, { sub, tz: "UTC", reminders: [{ ...A, enc: ENC("Z") }, B, past] }, secret);
+await call("GET", "/debug/tick");
+ok("renaming a reminder does not re-send it", (await call("GET", "/debug/outbox")).json.length === 1);
 
 const p = box[0];
 ok("forged Done is refused", (await call("POST", "/act", { id, rid: p.rid, slot: 0, day, token: "0".repeat(32), action: "done" })).status === 403);

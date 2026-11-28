@@ -12,9 +12,11 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "daily-push", "database_id": "daaa678e-5bac-406b-9b3b-1893164a3dc4" }
   ],
+  // at most 120 changing requests a minute from one address (approximate, per Cloudflare location)
+  "ratelimits": [{ "name": "RL", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } }],
   "vars": {
-    // other sites allowed to call the API from a browser (the app itself is same-origin and needs none)
-    "ALLOWED_ORIGINS": "https://sunny-r-04.github.io",
+    // other sites allowed to call the API from a browser. Empty: only the app itself, which shares this address.
+    "ALLOWED_ORIGINS": "",
     "VAPID_SUBJECT": "https://dailytab.pages.dev/",
     // public half of the push signing key; the private half and ACTION_KEY are secrets (wrangler secret put)
     "VAPID_PUBLIC": "BAneFL9X_ziO0Ou1m_n0WXqM9i9JmVn__qdyIZtcVPpVS0nFm66j3SEF3m10T411Y2LUaBfreWm245h0Sg305n4"

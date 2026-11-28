@@ -1,8 +1,10 @@
 // Pure scheduling rules for reminders. No I/O here, so it can be unit tested with plain Node.
 //
 // A reminder is one of:
-//   { id, text, kind: "at",    time, lead }          time = minutes after midnight, lead = minutes before
-//   { id, text, kind: "every", every, start, end }   every = interval in minutes, start/end = active hours
+//   { id, enc, kind: "at",    time, lead }          time = minutes after midnight, lead = minutes before
+//   { id, enc, kind: "every", every, start, end }   every = interval in minutes, start/end = active hours
+// "enc" is the reminder text encrypted on the device with a key that never leaves it. The server stores
+// and forwards it but cannot read it.
 // A "slot" is one occurrence in a day, numbered from 0. Ticks are a count per reminder per day:
 // a count of n means slots 0..n-1 are done, so ticking early always clears the earliest open slot.
 
@@ -42,14 +44,15 @@ export function sanitize(list) {
   const out = [], seen = new Set();
   for (const r of list) {
     if (!r || typeof r.id !== "string" || !/^[a-z0-9]{1,32}$/i.test(r.id) || seen.has(r.id)) return null;
-    const text = typeof r.text === "string" ? r.text.trim().slice(0, 200) : "";
-    if (!text) return null;
+    // ciphertext only: base64url of a 12-byte IV plus AES-GCM output. Plain text is never accepted.
+    const enc = r.enc;
+    if (typeof enc !== "string" || !/^[A-Za-z0-9_-]{40,700}$/.test(enc) || "text" in r) return null;
     if (r.kind === "at") {
       if (!int(r.time, 0, 1439) || !LEADS.includes(r.lead)) return null;
-      out.push({ id: r.id, text, kind: "at", time: r.time, lead: r.lead });
+      out.push({ id: r.id, enc, kind: "at", time: r.time, lead: r.lead });
     } else if (r.kind === "every") {
       if (!int(r.every, MIN_EVERY, 1440) || !int(r.start, 0, 1439) || !int(r.end, 0, 1439) || r.start > r.end) return null;
-      out.push({ id: r.id, text, kind: "every", every: r.every, start: r.start, end: r.end });
+      out.push({ id: r.id, enc, kind: "every", every: r.every, start: r.start, end: r.end });
     } else return null;
     seen.add(r.id);
   }
@@ -85,3 +88,6 @@ export function due(reminders, st, snoozes, now, epochMin) {
   }
   return { send, st, snoozes: keep };
 }
+
+// The schedule of a reminder without its (encrypted) text: used to tell a re-timed reminder from a renamed one.
+export const timing = r => (r.kind === "at" ? `at|${r.time}|${r.lead}` : `every|${r.every}|${r.start}|${r.end}`);

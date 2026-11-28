@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { due, slots, sanitize, localNow, dayState } from "../src/schedule.js";
 
-const water = { id: "w", text: "Drink water", kind: "every", every: 180, start: 480, end: 1320 };   // 8:00 to 22:00
-const meds = { id: "m", text: "Medicine", kind: "at", time: 21 * 60, lead: 15 };                    // 21:00, 15 min before
+const water = { id: "w", enc: "w".repeat(60), kind: "every", every: 180, start: 480, end: 1320 };   // 8:00 to 22:00
+const meds = { id: "m", enc: "m".repeat(60), kind: "at", time: 21 * 60, lead: 15 };                    // 21:00, 15 min before
 const at = (h, m = 0) => ({ day: "2026-11-28", minute: h * 60 + m });
 const run = (list, st, now, snoozes = [], em = 1000) => due(list, st, snoozes, now, em);
 const ids = out => out.send.map(s => `${s.r.id}:${s.slot}${s.snoozed ? "z" : ""}`).join(",");
@@ -67,21 +67,27 @@ test("snooze re-sends after its time unless ticked, deleted or stale", () => {
   assert.equal(ids(run([water], st, at(12, 0), sn, 1060)), "", "too old");
 });
 
-test("sanitize rejects bad input and trims text", () => {
-  assert.deepEqual(sanitize([{ id: "a1", text: "  Stretch ", kind: "every", every: 45, start: 540, end: 1080, extra: 1 }]),
-    [{ id: "a1", text: "Stretch", kind: "every", every: 45, start: 540, end: 1080 }]);
+const ENC = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";   // stands in for device-encrypted text
+
+test("sanitize accepts only encrypted text and rejects bad input", () => {
+  assert.deepEqual(sanitize([{ id: "a1", enc: ENC, kind: "every", every: 45, start: 540, end: 1080, extra: 1 }]),
+    [{ id: "a1", enc: ENC, kind: "every", every: 45, start: 540, end: 1080 }]);
   const bad = [
-    [{ id: "a", text: "x", kind: "every", every: 5, start: 0, end: 100 }],      // interval too short
-    [{ id: "a", text: "x", kind: "every", every: 60, start: 900, end: 100 }],   // ends before it starts
-    [{ id: "a", text: "x", kind: "at", time: 1500, lead: 15 }],                 // time out of range
-    [{ id: "a", text: "x", kind: "at", time: 600, lead: 7 }],                   // lead not offered
-    [{ id: "a", text: "   ", kind: "at", time: 600, lead: 0 }],                 // empty text
-    [{ id: "a b", text: "x", kind: "at", time: 600, lead: 0 }],                 // bad id
-    [{ id: "a", text: "x", kind: "at", time: 600, lead: 0 }, { id: "a", text: "y", kind: "at", time: 601, lead: 0 }],
-    Array.from({ length: 51 }, (_, i) => ({ id: "r" + i, text: "x", kind: "at", time: 600, lead: 0 })),
+    [{ id: "a", text: "Drink water", kind: "at", time: 600, lead: 0 }],                     // plain text instead of ciphertext
+    [{ id: "a", enc: ENC, text: "Drink water", kind: "at", time: 600, lead: 0 }],           // plain text alongside ciphertext
+    [{ id: "a", enc: "short", kind: "at", time: 600, lead: 0 }],                            // not ciphertext
+    [{ id: "a", enc: ENC + " <b>", kind: "at", time: 600, lead: 0 }],                       // not base64url
+    [{ id: "a", enc: "A".repeat(701), kind: "at", time: 600, lead: 0 }],                    // too long
+    [{ id: "a", enc: ENC, kind: "every", every: 5, start: 0, end: 100 }],                   // interval too short
+    [{ id: "a", enc: ENC, kind: "every", every: 60, start: 900, end: 100 }],                // ends before it starts
+    [{ id: "a", enc: ENC, kind: "at", time: 1500, lead: 15 }],                              // time out of range
+    [{ id: "a", enc: ENC, kind: "at", time: 600, lead: 7 }],                                // lead not offered
+    [{ id: "a b", enc: ENC, kind: "at", time: 600, lead: 0 }],                              // bad id
+    [{ id: "a", enc: ENC, kind: "at", time: 600, lead: 0 }, { id: "a", enc: ENC, kind: "at", time: 601, lead: 0 }],
+    Array.from({ length: 51 }, (_, i) => ({ id: "r" + i, enc: ENC, kind: "at", time: 600, lead: 0 })),
     "nope",
   ];
-  for (const b of bad) assert.equal(sanitize(b), null);
+  for (const x of bad) assert.equal(sanitize(x), null);
 });
 
 test("localNow follows the device time zone, including the date", () => {

@@ -1,16 +1,21 @@
 // Daily push server (Cloudflare Worker + D1).
-// Stores, per anonymous device: a push address, a time zone, the reminder list and today's ticks.
+// Stores, per anonymous device: a push address, a time zone, the reminder schedule and today's ticks.
+// Reminder text arrives already encrypted with a key that stays on the device, so it cannot be read here.
 // Every minute it sends the notifications that are due. There are no accounts: a device is a random
 // id plus a secret the device made up itself; only a hash of the secret is stored.
 
 import { buildPushPayload } from "@block65/webcrypto-web-push";
-import { due, dayState, localNow, sanitize, slots, validTz, SNOOZE_MIN } from "./schedule.js";
+import { due, dayState, localNow, sanitize, slots, timing, validTz, SNOOZE_MIN } from "./schedule.js";
 
 const enc = new TextEncoder();
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
 const sha256 = async s => hex(await crypto.subtle.digest("SHA-256", enc.encode(s)));
 const epochMin = () => Math.floor(Date.now() / 60000);
 const parse = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } };
+// Compare secrets without leaking, through timing, how many leading characters matched.
+const same = (a, b) => { if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false; let x = 0; for (let k = 0; k < a.length; k++) x |= a.charCodeAt(k) ^ b.charCodeAt(k); return x === 0; };
+const SECURITY_HEADERS = { "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Cross-Origin-Resource-Policy": "same-origin" };
 
 // Signed token carried inside each notification so its Done / Snooze buttons work without the device secret.
 async function actionToken(env, id, rid, day, slot) {
@@ -20,9 +25,11 @@ async function actionToken(env, id, rid, day, slot) {
 
 function cors(req, env) {
   const origin = req.headers.get("Origin") || "";
-  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim());
+  // The app is served from the same address as this API, so by default no other site is allowed to call it.
+  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+  if (!allowed.includes(origin)) return { "Vary": "Origin" };
   return {
-    "Access-Control-Allow-Origin": allowed.includes(origin) ? origin : allowed[0] || "",
+    "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET,PUT,POST,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "authorization,content-type",
     "Access-Control-Max-Age": "86400",
@@ -46,7 +53,7 @@ async function sendPush(env, dev, data, ttl = 1800) {
 }
 
 async function payloadFor(env, dev, r, slot, day, snoozed) {
-  return { t: "r", id: dev.id, rid: r.id, slot, day, text: r.text, kind: r.kind, time: r.time, lead: r.lead, every: r.every,
+  return { t: "r", id: dev.id, rid: r.id, slot, day, enc: r.enc, kind: r.kind, time: r.time, lead: r.lead, every: r.every,
     snoozed: !!snoozed, token: await actionToken(env, dev.id, r.id, day, slot) };
 }
 
@@ -78,10 +85,16 @@ async function tick(env) {
 async function handle(req, env) {
   // The app's own files are served by Cloudflare's static assets; everything under /api comes here.
   const url = new URL(req.url), path = url.pathname.replace(/^\/api(?=\/|$)/, "").replace(/\/+$/, "");
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...cors(req, env) } });
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...SECURITY_HEADERS, ...cors(req, env) } });
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors(req, env) });
   if (req.method === "GET" && path === "/vapid") return json({ key: env.VAPID_PUBLIC });
   if (req.method === "GET" && (path === "" || path === "/health")) return json({ ok: true });
+
+  // Per-address request cap (approximate, per Cloudflare location). Not configured in local development.
+  if (env.RL && req.method !== "GET") {
+    const { success } = await env.RL.limit({ key: req.headers.get("CF-Connecting-IP") || "unknown" });
+    if (!success) return json({ error: "slow down" }, 429);
+  }
 
   let body = {};
   if (req.method === "PUT" || req.method === "POST") {
@@ -95,7 +108,7 @@ async function handle(req, env) {
   if (req.method === "POST" && path === "/act") {
     const { id, rid, slot, day, token, action } = body;
     if (![id, rid, day, token].every(v => typeof v === "string") || !Number.isInteger(slot)) return json({ error: "bad request" }, 400);
-    if (token !== await actionToken(env, id, rid, day, slot)) return json({ error: "forbidden" }, 403);
+    if (!same(token, await actionToken(env, id, rid, day, slot))) return json({ error: "forbidden" }, 403);
     const dev = await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first();
     if (!dev) return json({ error: "unknown device" }, 404);
     const local = localNow(dev.tz), st = dayState(parse(dev.st, null), local.day);
@@ -126,7 +139,7 @@ async function handle(req, env) {
   if (secret.length < 20 || secret.length > 100) return json({ error: "unauthorized" }, 401);
   const hash = await sha256(secret);
   const dev = await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first();
-  if (dev && dev.secret !== hash) return json({ error: "unauthorized" }, 401);
+  if (dev && !same(dev.secret, hash)) return json({ error: "unauthorized" }, 401);
 
   if (req.method === "DELETE" && !m[2]) {
     await env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(id).run();
@@ -154,8 +167,8 @@ async function handle(req, env) {
     for (const k of Object.keys(st.ticks)) if (!ids.has(k)) delete st.ticks[k];
     for (const k of Object.keys(st.sent)) if (!ids.has(k)) delete st.sent[k];
     // A reminder added or re-timed mid-day must not fire for slots that are already in the past.
-    const prev = new Map((dev ? parse(dev.reminders, []) : []).map(r => [r.id, JSON.stringify(r)]));
-    const fresh = reminders.filter(r => prev.get(r.id) !== JSON.stringify(r));
+    const prev = new Map((dev ? parse(dev.reminders, []) : []).map(r => [r.id, timing(r)]));
+    const fresh = reminders.filter(r => prev.get(r.id) !== timing(r));
     for (const r of fresh) st.sent[r.id] = slots(r).filter(f => f < local.minute - 1).length;
     const snoozes = (dev ? parse(dev.snoozes, []) : []).filter(s => ids.has(s.rid));
     const subJson = JSON.stringify({ endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
@@ -169,6 +182,6 @@ async function handle(req, env) {
 }
 
 export default {
-  fetch: (req, env) => handle(req, env).catch(e => new Response(JSON.stringify({ error: "server error" }), { status: 500, headers: { "content-type": "application/json", ...cors(req, env) } })),
+  fetch: (req, env) => handle(req, env).catch(e => new Response(JSON.stringify({ error: "server error" }), { status: 500, headers: { "content-type": "application/json", ...SECURITY_HEADERS, ...cors(req, env) } })),
   scheduled: (event, env, ctx) => ctx.waitUntil(tick(env)),
 };

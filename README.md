@@ -31,14 +31,15 @@ A third list for things you want to be nudged about every day.
 
 Notifications are delivered by the small server in `server/`, because a web app cannot schedule a notification for a time when it is closed. This is the one part of Daily that leaves the device:
 
-- The server stores, per device: the browser's push address, the time zone, the reminder list including its text, and today's ticks. No name, email or account.
+- The reminder text is end-to-end encrypted. The device encrypts it with an AES-256-GCM key that is created as non-extractable and never leaves the device; the server stores and forwards only that ciphertext, and the service worker decrypts it when the notification arrives. The server refuses plain text outright.
+- What the server can see, per device: the browser's push address, the time zone, each reminder's schedule (times and intervals, but not what it is for), and today's tick counts. No name, email or account.
 - A device is a random id plus a secret the device made up; the server keeps only a hash of the secret.
 - Reminders are kept outside the PIN encryption, so the notification buttons work while Daily is locked. The Reminders list itself is still hidden behind the lock screen.
 - Turning notifications off, or removing the last reminder, deletes or deactivates the device's record. Records with no contact for 90 days are deleted.
 
 ## PIN lock
 
-The padlock in the top-right corner sets a PIN of 4 to 12 digits.
+The padlock in the top-right corner sets a PIN of 6 to 12 digits.
 
 - With a PIN set, Daily asks for it every time it is opened, and locks after 2 minutes in the background.
 - The tasks are stored encrypted with a random AES-GCM data key. That key is stored only in wrapped form, protected by a key derived from the PIN (PBKDF2, 600,000 rounds). The PIN itself is never stored, so the lock cannot be skipped by reading the browser's storage.
@@ -47,6 +48,33 @@ The padlock in the top-right corner sets a PIN of 4 to 12 digits.
 - A forgotten PIN cannot be recovered. "Forgot PIN?" erases the tasks on that device and removes the PIN.
 - A short PIN can still be guessed by someone who copies the stored data and tries every combination on their own machine. Use 6 or more digits if that matters to you.
 - The PIN lock needs HTTPS (or localhost); it is not offered when the page is opened as a file.
+
+## Security
+
+What protects what, and where the limits are.
+
+| Data | Where it lives | Protection |
+|---|---|---|
+| Fixed and To Do tasks | This device only | With a PIN: AES-256-GCM under a random data key, which is stored only wrapped by a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations) and optionally by a biometric key. Without a PIN: stored as plain text in the browser. |
+| Reminder text | This device, and the server as ciphertext | End-to-end encrypted with a device-only key. On the device itself it is readable, so notifications can show it while Daily is locked. |
+| Reminder schedule and ticks | This device and the server | Visible to the server; needed to send notifications at the right time. |
+
+Hardening in place:
+
+- **Content security policy:** only the app's own scripts, styles and images load; no inline script, no third-party code, no framing, no form posts. Sent as a header on every file, with `nosniff`, `X-Frame-Options: DENY`, HSTS, `Referrer-Policy: no-referrer`, same-origin opener and resource policies, and a permissions policy that switches off sensors the app does not use.
+- **No third-party requests:** the app loads nothing from other sites (no analytics, fonts or CDNs), and its one server dependency is version-locked.
+- **API:** same-origin only (no other website may call it from a browser), a per-address request cap, input validated and size-limited, secrets compared in constant time, device secrets stored only as SHA-256 hashes, and notification buttons authorised by a signed token bound to one reminder occurrence.
+- **Signing keys** for push are Cloudflare secrets, never in the repo.
+
+Parameters follow the OWASP Password Storage, Cryptographic Storage, HTTP Headers and Content Security Policy cheat sheets.
+
+Known limits:
+
+- Without a PIN, anyone who can use this browser profile can read the tasks. Set a PIN for real protection.
+- OWASP prefers Argon2id over PBKDF2 where available; browsers do not offer it natively, so PBKDF2 at the recommended work factor is used.
+- A PIN is short. Six digits is one million combinations, which an attacker holding a copy of the encrypted data could try offline. Use more digits if that matters.
+- The wrong-PIN delay is enforced by the app, so it slows someone using the app, not someone attacking a copy of the data.
+- A device that is already compromised (malware, a malicious browser extension) can read what the app shows.
 
 ## Running it
 

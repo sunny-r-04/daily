@@ -534,7 +534,7 @@ $(".layouts").addEventListener("click", e => {
 
 // ---------- PIN lock: screens ----------
 const lockEl = $("#lock"), lockForm = $("#lock form"), dlg = $("#pinDialog"), dlgForm = $("#pinDialog form");
-const PIN_OK = /^\d{4,12}$/;
+const PIN_OK = /^\d{6,12}$/;     // for new PINs; an existing shorter PIN still unlocks
 
 function showLockScreen() {
   locked = true;
@@ -618,8 +618,8 @@ function pinDialog(mode) {
   const field = (name, label) => `<label>${label}<input name="${name}" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off"></label>`;
   const forms = {
     set: ["Set a PIN", "Daily will ask for this PIN every time it is opened, and your tasks will be stored encrypted on this device.",
-      field("new", "New PIN (4 to 12 digits)") + field("again", "Repeat PIN"), "Set PIN"],
-    change: ["Change PIN", "", field("cur", "Current PIN") + field("new", "New PIN (4 to 12 digits)") + field("again", "Repeat new PIN"), "Change PIN"],
+      field("new", "New PIN (6 to 12 digits)") + field("again", "Repeat PIN"), "Set PIN"],
+    change: ["Change PIN", "", field("cur", "Current PIN") + field("new", "New PIN (6 to 12 digits)") + field("again", "Repeat new PIN"), "Change PIN"],
     remove: ["Remove PIN", "Your tasks will no longer be locked or encrypted.", field("cur", "Current PIN"), "Remove PIN"],
   };
   if (mode === "menu") {
@@ -676,7 +676,7 @@ dlgForm.addEventListener("submit", async e => {
   const btn = $(".primary", dlgForm), label = btn.textContent;
   const fail = (msg, name) => { $(".err", dlgForm).textContent = msg; btn.disabled = false; btn.textContent = label; if (dlgForm.elements[name]) dlgForm.elements[name].focus(); };
   if (mode !== "remove") {
-    if (!PIN_OK.test(v("new"))) return fail("Use 4 to 12 digits.", "new");
+    if (!PIN_OK.test(v("new"))) return fail("Use 6 to 12 digits.", "new");
     if (v("new") !== v("again")) return fail("The two PINs do not match.", "again");
   }
   btn.disabled = true; btn.textContent = "Working…";
@@ -705,7 +705,8 @@ dlgForm.addEventListener("submit", async e => {
 // A reminder is { id, text, kind: "at", time, lead } or { id, text, kind: "every", every, start, end }
 // (all times in minutes after midnight). Each occurrence in a day is a "slot"; ticks count slots done today.
 // Reminders are kept outside the PIN encryption, because the notification's Done and Snooze buttons
-// have to work while Daily is locked. Notifications are delivered by the push server in server/.
+// have to work while Daily is locked. Notifications are delivered by the push server in server/, which
+// only ever receives the text encrypted with a key that stays on this device (DailyVault in config.js).
 const REM_KEY = "daily.reminders";
 const API = self.DAILY_API || "";
 const LEADS = [[0, "At the time"], [5, "5 minutes before"], [15, "15 minutes before"], [30, "30 minutes before"]];
@@ -890,7 +891,14 @@ async function remSync() {
   const ver = remVer, sendTicks = rem.dirty;
   remToday();
   try {
-    const res = await deviceCall("PUT", "", { sub: rem.sub, tz: tzName(), reminders: rem.list, ...(sendTicks && { ticks: rem.ticks }) });
+    // Encrypt each reminder's text for the server. The ciphertext is kept so an unchanged reminder is not re-encrypted.
+    const keyId = await DailyVault.keyId();
+    for (const r of rem.list) {
+      if (r.enc && r.encFor === r.text && r.encKey === keyId) continue;
+      r.enc = await DailyVault.encrypt(r.text); r.encFor = r.text; r.encKey = keyId;
+    }
+    const reminders = rem.list.map(({ text, encFor, encKey, ...rest }) => rest);
+    const res = await deviceCall("PUT", "", { sub: rem.sub, tz: tzName(), reminders, ...(sendTicks && { ticks: rem.ticks }) });
     if (!res.ok) throw new Error(res.status);
     const j = await res.json();
     if (ver === remVer) {

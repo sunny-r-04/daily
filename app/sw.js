@@ -1,7 +1,7 @@
 // Network first, cache as the offline fallback. Also shows reminder notifications pushed by the server.
 importScripts("config.js");
 
-const CACHE = "daily-v6";
+const CACHE = "daily-v7";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
@@ -41,11 +41,15 @@ self.addEventListener("push", e => {
   const body = !isReminder ? "" : d.snoozed ? "Snoozed reminder"
     : d.kind === "at" ? (d.lead ? `At ${clock(d.time)}, in ${d.lead} minutes` : `Now, ${clock(d.time)}`)
     : `Every ${span(d.every)}`;
-  e.waitUntil(self.registration.showNotification(d.text || "Daily reminder", {
-    body, data: d, icon: "icon-192.png", badge: "icon-192.png",
-    tag: isReminder ? `r-${d.rid}` : "daily", renotify: true,
-    actions: isReminder ? [{ action: "done", title: "Done" }, { action: "snooze", title: "Snooze 10 min" }] : [],
-  }));
+  // The reminder's text arrives encrypted; only this device holds the key (DailyVault in config.js).
+  e.waitUntil((async () => {
+    const text = isReminder ? await self.DailyVault.decrypt(d.enc || "") : d.text;
+    await self.registration.showNotification(text || "Daily reminder", {
+      body, data: d, icon: "icon-192.png", badge: "icon-192.png",
+      tag: isReminder ? `r-${d.rid}` : "daily", renotify: true,
+      actions: isReminder ? [{ action: "done", title: "Done" }, { action: "snooze", title: "Snooze 10 min" }] : [],
+    });
+  })());
 });
 
 const tellPages = msg => self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => cs.forEach(c => c.postMessage(msg)));
