@@ -58,7 +58,7 @@ const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 const aes = iv => ({ name: "AES-GCM", iv });
 const readBlob = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)); } catch { return null; } };
-const metaOf = b => ({ salt: b.salt, iter: b.iter, pin: b.pin, ...(b.kind ? { kind: b.kind } : {}), ...(b.bio ? { bio: b.bio } : {}) });
+const metaOf = b => ({ salt: b.salt, iter: b.iter, pin: b.pin, ...(b.kind ? { kind: b.kind } : {}), ...(b.rec ? { rec: b.rec } : {}), ...(b.bio ? { bio: b.bio } : {}) });
 let dekRaw = null;         // raw data key while unlocked (needed to re-wrap it for a new PIN or biometrics)
 
 async function deriveKey(pin, salt, iter) {
@@ -109,8 +109,8 @@ const ua = navigator.userAgent;
 const bioName = /iPhone|iPad/.test(ua) ? "Face ID" : /Macintosh/.test(ua) ? "Touch ID" : /Windows/.test(ua) ? "Windows Hello"
   : /Android/.test(ua) ? "fingerprint or face" : "biometrics";
 let bioAvailable = false;
-if (canLock && window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable)
-  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(ok => { bioAvailable = ok; }).catch(() => {});
+const bioReady = canLock && window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
+  ? PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(ok => { bioAvailable = ok; }).catch(() => {}) : Promise.resolve();
 
 async function bioKek(secret) {
   const base = await crypto.subtle.importKey("raw", secret, "HKDF", false, ["deriveKey"]);
@@ -542,6 +542,7 @@ function showLockScreen() {
   for (const ul of document.querySelectorAll(".list")) ul.innerHTML = "";   // nothing readable left in the page
   if (dlg.open) dlg.close();
   $("#toast").hidden = true;
+  setupEl.hidden = true;
   lockEl.hidden = false;
   lockForm.reset();
   $(".err", lockForm).textContent = "";
@@ -565,6 +566,7 @@ function enter(opened) {
   if (opened.migrate) save();
   rollover();
   render();
+  if (!lockMeta.rec) issueRecoveryCode();     // locks set up before recovery codes existed get one now
 }
 
 async function lockNow() {
@@ -611,68 +613,261 @@ $("#bioBtn").addEventListener("click", async () => {
   lockForm.elements.pin.focus();
 });
 
-$("#forgot").addEventListener("click", () => {
-  if (!confirm("A forgotten PIN cannot be recovered.\n\nErase all tasks on this device and remove the PIN? This cannot be undone.")) return;
-  localStorage.removeItem(LOCK_KEY); localStorage.removeItem(KEY); localStorage.removeItem(FAILS_KEY);
-  location.reload();
+// ---------- recovery code and backup ----------
+// The recovery code is a second way to unwrap the data key, for a forgotten PIN. It is shown once and
+// never stored; only the data key wrapped under it is kept ("rec" in the stored layout).
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789";     // no I, L, O, U, 0 or 1: nothing that reads two ways
+function genCode() {
+  let out = "";
+  while (out.length < 20) for (const b of rnd(32)) if (b < 240 && out.length < 20) out += CODE_ALPHABET[b % 30];   // 20 symbols, about 98 bits
+  return out.match(/.{4}/g).join("-");
+}
+const normCode = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, "");
+async function makeRec(code) {
+  const salt = rnd(16), kek = await deriveKey(normCode(code), salt, PBKDF2_ITER);
+  return { salt: b64(salt), iter: PBKDF2_ITER, ...(await wrapDek(kek, dekRaw)) };
+}
+async function openWithRecovery(code) {
+  try {
+    const blob = readBlob();
+    const kek = await deriveKey(normCode(code), unb64(blob.rec.salt), blob.rec.iter);
+    return await finishOpen(blob, await unwrapDek(kek, blob.rec));
+  } catch { return null; }
+}
+async function setSecret(secret, strong) {
+  const salt = rnd(16), kek = await deriveKey(secret, salt, PBKDF2_ITER);
+  // Re-wraps the same data key, so biometric unlock and the recovery code keep working.
+  lockMeta = { ...lockMeta, salt: b64(salt), iter: PBKDF2_ITER, pin: await wrapDek(kek, dekRaw), kind: strong ? "pass" : "pin" };
+  await writeEncrypted(JSON.stringify(state));
+  localStorage.removeItem(KEY);
+}
+
+// A backup is one file holding the tasks and reminders encrypted under the data key, plus that key wrapped
+// by the PIN and by the recovery code. It can be opened on any device with either of those, and by nobody else.
+const cleanRem = list => (Array.isArray(list) ? list : []).filter(r => r && typeof r.id === "string" && typeof r.text === "string"
+  && (r.kind === "at" ? Number.isInteger(r.time) && Number.isInteger(r.lead) : r.kind === "every" && [r.every, r.start, r.end].every(Number.isInteger)))
+  .slice(0, 50).map(({ enc, encFor, encKey, ...r }) => r);
+async function makeBackup() {
+  await saveChain;
+  const iv = rnd(12), body = JSON.stringify({ state, reminders: cleanRem(rem.list) });
+  const data = await crypto.subtle.encrypt(aes(iv), cryptoKey, enc.encode(body));
+  const { bio, ...meta } = lockMeta;      // biometric unlock is tied to one device and is not part of a backup
+  return JSON.stringify({ app: "daily-backup", v: 1, created: new Date().toISOString(), ...meta, iv: b64(iv), data: b64(data) });
+}
+// Returns { raw, meta, body } if the secret (PIN, passphrase or recovery code) opens the backup, otherwise null.
+async function openBackup(b, secret) {
+  const tryKey = async (text, salt, iter, wrapped) => {
+    if (!Number.isInteger(iter) || iter < 1 || iter > 5000000) throw new Error("bad");
+    return unwrapDek(await deriveKey(text, unb64(salt), iter), wrapped);
+  };
+  try {
+    let raw = null;
+    try { raw = await tryKey(secret, b.salt, b.iter, b.pin); } catch {}
+    if (!raw && b.rec) raw = await tryKey(normCode(secret), b.rec.salt, b.rec.iter, b.rec);
+    const plain = await crypto.subtle.decrypt(aes(unb64(b.iv)), await importDek(raw), unb64(b.data));
+    return { raw, meta: metaOf(b), body: JSON.parse(dec.decode(plain)) };
+  } catch { return null; }
+}
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type })), a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function applyBackup(got) {
+  if (!cryptoKey) {
+    // Setting up this device from a backup: it takes over the backup's PIN and recovery code.
+    dekRaw = got.raw; cryptoKey = await importDek(dekRaw); lockMeta = got.meta;
+    state = normalize(got.body.state);
+    rem.list = cleanRem(got.body.reminders); rem.dirty = true;
+    await writeEncrypted(JSON.stringify(state));
+    localStorage.removeItem(KEY);
+    saveRem();
+    return afterSecretSet("Restored. Your PIN and recovery code are the ones from the backup.");
+  }
+  if (!confirm("Replace the tasks and reminders on this device with the ones in this backup?")) return;
+  state = normalize(got.body.state);
+  rem.list = cleanRem(got.body.reminders);
+  commit(); remCommit();
+  showToast("Backup restored.", false);
+}
+$("#backupFile").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  let b = null;
+  try { b = JSON.parse(await file.text()); } catch {}
+  if (!b || b.app !== "daily-backup" || !b.pin || !b.data) return showToast("That file is not a Daily backup.", false);
+  pinDialog("restore", { backup: b });
 });
 
-function pinDialog(mode) {
-  // The current secret may be a PIN or a passphrase; new ones start as a PIN and can be switched with the checkbox.
-  const pass = !!(lockMeta && lockMeta.kind === "pass");
+// ---------- first run: the lock is required ----------
+const setupEl = $("#setup"), setupForm = $("#setup form");
+const newSecretFields = `<label><span data-new>New PIN (6 to 12 digits)</span><input name="new" type="password" autocomplete="off" inputmode="numeric" maxlength="12"></label>
+  <label>Repeat it<input name="again" type="password" autocomplete="off" inputmode="numeric" maxlength="12"></label>
+  <label class="check"><input type="checkbox" name="strong">Use a passphrase with letters instead (much harder to guess)</label>`;
+// Reads and checks the "new" fields of a form. Returns { secret, strong } or { error, field }.
+function readNewSecret(form) {
+  const strong = form.elements.strong.checked, a = form.elements.new.value, b = form.elements.again.value;
+  if (strong ? a.length < 8 || a.length > 64 : !PIN_OK.test(a)) return { error: strong ? "Use at least 8 characters." : "Use 6 to 12 digits.", field: "new" };
+  if (a !== b) return { error: "The two do not match.", field: "again" };
+  return { secret: a, strong };
+}
+// Switching between a digits-only PIN and a passphrase changes what the two "new" fields accept.
+function onStrongToggle(e) {
+  if (e.target.name !== "strong") return;
+  const form = e.target.form, on = e.target.checked;
+  for (const n of ["new", "again"]) { const i = form.elements[n]; i.value = ""; i.inputMode = on ? "text" : "numeric"; i.maxLength = on ? 64 : 12; }
+  $("[data-new]", form).textContent = on ? "New passphrase (at least 8 characters)" : "New PIN (6 to 12 digits)";
+  form.elements.new.focus();
+}
+
+function showSetup() {
+  locked = true;
+  document.body.dataset.locked = "";
+  setupEl.hidden = false;
+  setupForm.dataset.step = "pin";
+  setupForm.innerHTML = `<img src="icon-192.png" alt="" width="64" height="64">
+    <h2>Protect your tasks</h2>
+    <p>Choose a PIN. Daily asks for it each time it opens, and uses it to encrypt your tasks on this device.</p>
+    ${newSecretFields}
+    <p class="err" role="alert"></p>
+    <button class="primary" type="submit">Continue</button>
+    <button class="link" type="button" data-go="pick">Restore from a backup instead</button>`;
+  setupForm.elements.new.focus();
+}
+// After the PIN exists (new or restored): offer biometric unlock where the device has it, then open the app.
+async function afterSecretSet(message) {
+  await bioReady;
+  if (!bioAvailable) return finishSetup(message);
+  setupEl.hidden = false;
+  setupForm.dataset.step = "bio";
+  setupForm.innerHTML = `<img src="icon-192.png" alt="" width="64" height="64">
+    <h2>Unlock with ${bioName}?</h2>
+    <p>Use ${bioName} instead of typing your PIN each time. Your PIN keeps working.</p>
+    <p class="err" role="alert"></p>
+    <button class="primary" type="button" data-go="bio-on">Turn on ${bioName}</button>
+    <button class="link" type="button" data-go="skip">Not now</button>`;
+  setupForm.dataset.message = message || "";
+}
+function finishSetup(message) {
+  locked = false;
+  delete document.body.dataset.locked;
+  setupEl.hidden = true;
+  setupForm.innerHTML = "";
+  rollover();
+  render();
+  showToast(message || "Daily is set up and locked with your PIN.", false);
+}
+setupForm.addEventListener("change", onStrongToggle);
+setupForm.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (setupForm.dataset.step !== "pin") return;
+  const btn = $(".primary", setupForm), got = readNewSecret(setupForm);
+  if (got.error) { $(".err", setupForm).textContent = got.error; setupForm.elements[got.field].focus(); return; }
+  btn.disabled = true; btn.textContent = "Setting up…";
+  dekRaw = rnd(32); cryptoKey = await importDek(dekRaw); lockMeta = {};
+  const code = genCode();
+  lockMeta = { rec: await makeRec(code) };
+  await setSecret(got.secret, got.strong);       // writes the tasks encrypted and removes any older copy
+  pinDialog("code", { code, onDone: () => afterSecretSet() });
+});
+setupForm.addEventListener("click", async e => {
+  const go = e.target.closest("[data-go]"); if (!go) return;
+  if (go.dataset.go === "pick") return $("#backupFile").click();
+  if (go.dataset.go === "skip") return finishSetup(setupForm.dataset.message);
+  if (go.dataset.go === "bio-on") {
+    go.disabled = true;
+    try { await bioEnable(); finishSetup(`${bioName} unlock is on. Your PIN still works.`); }
+    catch (ex) {
+      go.disabled = false;
+      $(".err", setupForm).textContent = ex && ex.name === "NotAllowedError" ? "Cancelled. You can turn it on later from the padlock."
+        : `This browser or device can't use ${bioName} to unlock Daily.`;
+    }
+  }
+});
+
+// ---------- forgotten PIN ----------
+$("#forgot").addEventListener("click", () => pinDialog("forgot"));
+function eraseEverything() {
+  if (!confirm("Erase all tasks on this device and start again?\n\nWithout your PIN or recovery code they cannot be recovered. This cannot be undone.")) return;
+  for (const k of [LOCK_KEY, KEY, FAILS_KEY]) localStorage.removeItem(k);
+  location.reload();
+}
+// Gives an already-unlocked app a (new) recovery code and shows it once.
+async function issueRecoveryCode() {
+  const code = genCode();
+  await saveChain;
+  lockMeta = { ...lockMeta, rec: await makeRec(code) };
+  await writeEncrypted(JSON.stringify(state));
+  pinDialog("code", { code });
+}
+
+// ---------- lock dialog: menu, change, recovery, backup ----------
+let dlgExtra = {};
+function pinDialog(mode, extra = {}) {
+  const meta = lockMeta || readBlob() || {}, pass = meta.kind === "pass", secret = pass ? "passphrase" : "PIN";
   const field = (name, label, text) => `<label>${label}<input name="${name}" type="password" autocomplete="off" ${text ? `inputmode="text" maxlength="64"` : `inputmode="numeric" maxlength="12"`}></label>`;
-  const strong = `<label class="check"><input type="checkbox" name="strong">Use a passphrase with letters instead (much harder to guess)</label>`;
-  const forms = {
-    set: ["Set a PIN", "Daily will ask for this every time it is opened. It is what keeps your tasks unreadable to anyone else using this device.",
-      field("new", `<span data-new>New PIN (6 to 12 digits)</span>`) + field("again", "Repeat it") + strong, "Set PIN"],
-    change: ["Change PIN", "", field("cur", pass ? "Current passphrase" : "Current PIN", pass) + field("new", `<span data-new>New PIN (6 to 12 digits)</span>`) + field("again", "Repeat it") + strong, "Change PIN"],
-    remove: ["Remove PIN", "Your tasks will stay encrypted on this device, but anyone who can open Daily here will be able to read them.", field("cur", pass ? "Current passphrase" : "Current PIN", pass), "Remove PIN"],
-  };
-  if (mode === "menu") {
-    dlgForm.innerHTML = `<h2>PIN lock is on</h2>
+  const openField = (name, label, type) => `<label>${label}<input name="${name}" class="plain" type="${type}" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="80"></label>`;
+  const actions = (label, cancel = "Cancel") => `<p class="err" role="alert"></p>
+    <div class="actions">${cancel ? `<button type="button" data-go="close">${cancel}</button>` : ""}<button class="primary" type="submit">${label}</button></div>`;
+  const views = {
+    menu: () => `<h2>Lock and backup</h2>
       <p>Daily locks when you close it, and after 2 minutes in the background.</p>
       <div class="menu">
         <button type="button" data-go="lock">Lock now</button>
-        ${lockMeta.bio ? `<button type="button" data-go="bio-off">Turn off ${bioName} unlock</button>`
+        ${meta.bio ? `<button type="button" data-go="bio-off">Turn off ${bioName} unlock</button>`
           : bioAvailable ? `<button type="button" data-go="bio-on">Unlock with ${bioName}</button>` : ""}
-        <button type="button" data-go="change">Change PIN</button>
-        <button type="button" data-go="remove">Remove PIN</button>
+        <button type="button" data-go="change">Change ${secret}</button>
+        <button type="button" data-go="newcode">New recovery code</button>
+        <button type="button" data-go="backup">Back up to a file</button>
+        <button type="button" data-go="pick">Restore from a backup</button>
       </div>
       <p class="err" role="alert"></p>
-      <div class="actions"><button type="button" data-go="close">Close</button></div>`;
-  } else {
-    const [title, intro, fields, action] = forms[mode];
-    dlgForm.innerHTML = `<h2>${title}</h2>${intro ? `<p>${intro}</p>` : ""}${fields}
-      ${mode === "set" ? `<p class="warn">A forgotten PIN cannot be recovered. The only way back in is to erase your tasks.</p>` : ""}
-      <p class="err" role="alert"></p>
-      <div class="actions"><button type="button" data-go="close">Cancel</button><button class="primary" type="submit">${action}</button></div>`;
-  }
+      <div class="actions"><button type="button" data-go="close">Close</button></div>`,
+    change: () => `<h2>Change ${secret}</h2>${field("cur", `Current ${secret}`, pass)}${newSecretFields}${actions("Save")}`,
+    reset: () => `<h2>Set a new PIN</h2><p>You are in with your recovery code. Choose a new PIN now. The recovery code stays valid.</p>${newSecretFields}${actions("Save", "Later")}`,
+    newcode: () => `<h2>New recovery code</h2><p>This replaces your current recovery code, which will stop working.</p>${field("cur", `Current ${secret}`, pass)}${actions("Create")}`,
+    forgot: () => `<h2>Forgot your ${secret}?</h2><p>Enter the recovery code you saved when you set up Daily.</p>${openField("code", "Recovery code", "text")}${actions("Unlock")}
+      <button type="button" class="link" data-go="erase">I don't have my recovery code</button>`,
+    restore: () => `<h2>Open backup</h2><p>Enter the PIN, passphrase or recovery code that was in use when this backup was made.</p>${openField("secret", "PIN, passphrase or recovery code", "password")}${actions("Restore")}`,
+    code: () => `<h2>Save your recovery code</h2>
+      <p>If you forget your ${secret}, this code is the only way back in. Write it down or keep it somewhere safe. It will not be shown again.</p>
+      <output class="code">${extra.code}</output>
+      <div class="pairbtn"><button type="button" data-go="copy">Copy</button><button type="button" data-go="savecode">Save as file</button></div>
+      <label class="check"><input type="checkbox" name="saved">I have saved my recovery code</label>${actions("Done", "")}`,
+  };
+  dlgExtra = extra;
   dlgForm.dataset.mode = mode;
+  dlgForm.innerHTML = views[mode]();
   if (!dlg.open) dlg.showModal();
-  const first = $("input", dlgForm); if (first) first.focus();
+  const first = $("input:not([type=checkbox])", dlgForm); if (first) first.focus();
 }
+// The recovery code screen can only be left by confirming the code was saved.
+dlg.addEventListener("cancel", e => { if (dlgForm.dataset.mode === "code") e.preventDefault(); });
 
-$("#lockBtn").addEventListener("click", () => pinDialog(cryptoKey ? "menu" : "set"));
-
-// Switching between a digits-only PIN and a passphrase changes what the two "new" fields accept.
-dlgForm.addEventListener("change", e => {
-  if (e.target.name !== "strong") return;
-  const on = e.target.checked;
-  for (const n of ["new", "again"]) {
-    const i = dlgForm.elements[n];
-    i.value = ""; i.inputMode = on ? "text" : "numeric"; i.maxLength = on ? 64 : 12;
-  }
-  $("[data-new]", dlgForm).textContent = on ? "New passphrase (at least 8 characters)" : "New PIN (6 to 12 digits)";
-  dlgForm.elements.new.focus();
-});
+$("#lockBtn").addEventListener("click", () => pinDialog("menu"));
+dlgForm.addEventListener("change", onStrongToggle);
 
 dlgForm.addEventListener("click", async e => {
   const go = e.target.closest("[data-go]"); if (!go) return;
-  const to = go.dataset.go;
+  const to = go.dataset.go, err = $(".err", dlgForm);
   if (to === "close") dlg.close();
   else if (to === "lock") lockNow();
+  else if (to === "erase") eraseEverything();
+  else if (to === "pick") { dlg.close(); $("#backupFile").click(); }
+  else if (to === "copy") {
+    try { await navigator.clipboard.writeText(dlgExtra.code); go.textContent = "Copied"; }
+    catch { err.textContent = "Could not copy. Select the code and copy it by hand."; }
+  }
+  else if (to === "savecode") download("daily-recovery-code.txt",
+    `Daily recovery code\n\n${dlgExtra.code}\n\nKeep this somewhere safe. Together with your device or a backup file, it opens your tasks.\n`, "text/plain");
+  else if (to === "backup") {
+    download(`daily-backup-${dayKey()}.json`, await makeBackup(), "application/json");
+    dlg.close();
+    showToast("Backup saved. It opens with your PIN or recovery code.", false);
+  }
   else if (to === "bio-on" || to === "bio-off") {
-    const err = $(".err", dlgForm);
     err.textContent = "";
     go.disabled = true;
     try {
@@ -693,31 +888,47 @@ dlgForm.addEventListener("submit", async e => {
   const mode = dlgForm.dataset.mode, v = n => (dlgForm.elements[n] ? dlgForm.elements[n].value : "");
   const btn = $(".primary", dlgForm), label = btn.textContent;
   const fail = (msg, name) => { $(".err", dlgForm).textContent = msg; btn.disabled = false; btn.textContent = label; if (dlgForm.elements[name]) dlgForm.elements[name].focus(); };
-  const strong = !!(dlgForm.elements.strong && dlgForm.elements.strong.checked);
-  if (mode !== "remove") {
-    if (strong ? v("new").length < 8 || v("new").length > 64 : !PIN_OK.test(v("new"))) return fail(strong ? "Use at least 8 characters." : "Use 6 to 12 digits.", "new");
-    if (v("new") !== v("again")) return fail("The two do not match.", "again");
-  }
-  btn.disabled = true; btn.textContent = "Working…";
-  await saveChain;
-  if (mode !== "set" && !(await openBlob(v("cur")))) return fail("Current PIN is wrong.", "cur");
+  const busy = () => { btn.disabled = true; btn.textContent = "Working…"; };
+  const secretName = (lockMeta || readBlob() || {}).kind === "pass" ? "passphrase" : "PIN";
 
-  if (mode === "remove") {
-    cryptoKey = null; dekRaw = null; lockMeta = null;      // also drops biometric unlock
-    await writeDevice(KEY, JSON.stringify(state));         // back to the device key; still not readable text
-    localStorage.removeItem(LOCK_KEY);
-  } else {
-    const salt = rnd(16), kek = await deriveKey(v("new"), salt, PBKDF2_ITER);
-    if (mode === "set") { dekRaw = rnd(32); cryptoKey = await importDek(dekRaw); lockMeta = {}; }
-    // Changing the PIN re-wraps the same data key, so biometric unlock keeps working.
-    lockMeta = { ...lockMeta, salt: b64(salt), iter: PBKDF2_ITER, pin: await wrapDek(kek, dekRaw), kind: strong ? "pass" : "pin" };
-    await writeEncrypted(JSON.stringify(state));
-    localStorage.removeItem(KEY);
+  if (mode === "code") {
+    if (!dlgForm.elements.saved.checked) return fail("Tick the box once you have saved the code.", "saved");
+    const done = dlgExtra.onDone;
+    dlg.close();
+    if (done) done();
+    return;
   }
+  if (mode === "forgot") {
+    busy();
+    const opened = await openWithRecovery(v("code"));
+    if (!opened) return fail("That recovery code does not match.", "code");
+    dlg.close();
+    enter(opened);
+    return pinDialog("reset");
+  }
+  if (mode === "restore") {
+    busy();
+    const got = await openBackup(dlgExtra.backup, v("secret"));
+    if (!got) return fail("That does not open this backup.", "secret");
+    dlg.close();
+    return applyBackup(got);
+  }
+  if (mode === "newcode") {
+    busy();
+    await saveChain;
+    if (!(await openBlob(v("cur")))) return fail(`Current ${secretName} is wrong.`, "cur");
+    return issueRecoveryCode();
+  }
+  // change (needs the current secret) or reset (arrived with the recovery code)
+  const got = readNewSecret(dlgForm);
+  if (got.error) return fail(got.error, got.field);
+  busy();
+  await saveChain;
+  if (mode === "change" && !(await openBlob(v("cur")))) return fail(`Current ${secretName} is wrong.`, "cur");
+  await setSecret(got.secret, got.strong);
   dlg.close();
   render();
-  showToast({ set: bioAvailable ? `PIN set. Tap the padlock to add ${bioName} unlock.` : "PIN set. Daily is now locked when closed.",
-    change: "PIN changed.", remove: "PIN removed." }[mode], false);
+  showToast(got.strong ? "Passphrase set." : "PIN changed.", false);
 });
 
 // ---------- reminders ----------
@@ -1035,8 +1246,9 @@ addEventListener("storage", async e => {
 (async () => {
   const rawTasks = localStorage.getItem(KEY), rawRem = localStorage.getItem(REM_KEY);
   rem = await loadRem();
-  if (hasLock() && canLock) { booting = false; showLockScreen(); }
-  else { state = await loadTasks(); booting = false; rollover(); render(); }
+  if (!canLock) { state = await loadTasks(); booting = false; rollover(); render(); }   // no encryption available here (e.g. opened as a file)
+  else if (hasLock()) { booting = false; showLockScreen(); }
+  else { state = await loadTasks(); booting = false; showSetup(); }                      // new here, or tasks from before the lock was required
   // Data written by an older version as readable text is re-saved encrypted straight away.
   if (rawTasks && !rawTasks.startsWith("enc:") && !locked) save();
   if (rawRem && !rawRem.startsWith("enc:")) saveRem();

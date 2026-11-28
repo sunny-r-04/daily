@@ -1,7 +1,7 @@
 // Network first, cache as the offline fallback. Also shows reminder notifications pushed by the server.
 importScripts("config.js");
 
-const CACHE = "daily-v8";
+const CACHE = "daily-v9";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {

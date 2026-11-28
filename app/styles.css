@@ -245,8 +245,8 @@ body[data-layout="C"] #toast { bottom: calc(74px + env(safe-area-inset-bottom));
 #toast.plain { padding: 12px 16px; }
 
 /* ---------- PIN: lock screen and dialog ---------- */
-body[data-locked] > :not(#lock) { display: none !important; }
-#lock { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--bg); }
+body[data-locked] > :not(#lock):not(#setup):not(dialog) { display: none !important; }
+#lock, #setup { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px; background: var(--bg); }
 .lock-card { width: min(320px, 100%); display: grid; gap: 12px; text-align: center; justify-items: stretch; }
 .lock-card img { justify-self: center; border-radius: 16px; margin-bottom: 4px; }
 .lock-card h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
@@ -280,6 +280,20 @@ dialog .err { margin-top: 10px; }
 .menu { display: grid; gap: 8px; margin-top: 16px; }
 .menu button { height: 46px; padding: 0 14px; border-radius: 10px; background: var(--field); text-align: left; font-weight: 600; }
 @media (hover: hover) { .menu button:hover, .actions button:not(.primary):hover { background: var(--line); color: var(--text); } }
+
+/* ---------- first-run setup, recovery code ---------- */
+#setup { overflow-y: auto; }
+.lock-card label { display: grid; gap: 6px; text-align: left; font-size: 13px; color: var(--muted); }
+.lock-card label input { margin-top: 0; }
+.lock-card label.check, dialog label.check { display: flex; align-items: flex-start; gap: 10px; margin-top: 6px; color: var(--text); font-size: 14px; line-height: 1.4; cursor: pointer; text-align: left; }
+.lock-card label.check input, #pinDialog label.check input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; padding: 0; accent-color: var(--accent); }
+#pinDialog input.plain { font-size: 16px; letter-spacing: .04em; }
+.code { display: block; margin: 16px 0 10px; padding: 16px 10px; border-radius: 12px; background: var(--field); border: 1.5px dashed var(--line);
+  font: 600 19px/1.3 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .06em; text-align: center; user-select: all; overflow-wrap: anywhere; }
+.pairbtn { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pairbtn button { height: 42px; border-radius: 10px; background: var(--field); font-weight: 600; }
+dialog .link { display: block; margin: 10px auto 0; }
+@media (hover: hover) { .pairbtn button:hover { background: var(--line); } }
 
 /* ---------- reminders ---------- */
 .rem .txt { display: grid; gap: 1px; padding: 9px 6px; cursor: pointer; }

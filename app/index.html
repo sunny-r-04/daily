@@ -107,7 +107,11 @@
 <!-- PIN: set / change / remove -->
 <dialog id="pinDialog"><form autocomplete="off"></form></dialog>
 
-<!-- Lock screen, shown instead of the app while a PIN is set and not yet entered -->
+<!-- First run: choosing a PIN is required before the app opens -->
+<div id="setup" hidden><form class="lock-card" autocomplete="off"></form></div>
+<input id="backupFile" type="file" accept=".json,application/json" hidden>
+
+<!-- Lock screen, shown instead of the app until the PIN is entered -->
 <div id="lock" hidden>
   <form class="lock-card" autocomplete="off">
     <img src="icon-192.png" alt="" width="64" height="64">

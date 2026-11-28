@@ -37,17 +37,19 @@ Notifications are delivered by the small server in `server/`, because a web app 
 - Reminders are kept outside the PIN encryption, so the notification buttons work while Daily is locked. The Reminders list itself is still hidden behind the lock screen.
 - Turning notifications off, or removing the last reminder, deletes or deactivates the device's record. Records with no contact for 90 days are deleted.
 
-## PIN lock
+## Lock, recovery and backup
 
-The padlock in the top-right corner sets a PIN of 6 to 12 digits.
+Daily cannot be used without a lock. The first screen for a new user is "Protect your tasks"; a returning user always sees the unlock screen first.
 
-- With a PIN set, Daily asks for it every time it is opened, and locks after 2 minutes in the background.
-- The tasks are stored encrypted with a random AES-GCM data key. That key is stored only in wrapped form, protected by a key derived from the PIN (PBKDF2, 600,000 rounds). The PIN itself is never stored, so the lock cannot be skipped by reading the browser's storage.
-- Biometric unlock (Face ID, fingerprint, Windows Hello) can be added from the padlock menu once a PIN is set. It uses the device's built-in passkey authenticator: a successful face or fingerprint check releases a secret (the WebAuthn PRF extension) that unwraps the same data key. It is set up per device, the PIN always remains as the fallback, and changing the PIN keeps it working. On a device or browser without PRF support the option reports that it cannot be used; nothing weaker is substituted.
-- After 5 wrong tries there is a growing wait before the next try.
-- A forgotten PIN cannot be recovered. "Forgot PIN?" erases the tasks on that device and removes the PIN.
-- A short PIN can still be guessed by someone who copies the stored data and tries every combination on their own machine. Use 6 or more digits if that matters to you.
-- The PIN lock needs HTTPS (or localhost); it is not offered when the page is opened as a file.
+- **PIN or passphrase:** 6 to 12 digits, or a passphrase of 8 or more characters. It is never stored.
+- **Biometric unlock** (Face ID, fingerprint, Windows Hello) is offered right after setup where the device supports it, and can be turned on or off later from the padlock menu. The PIN keeps working.
+- **Locks** every time the app is opened, after 2 minutes in the background, and on demand. After 5 wrong tries there is a growing wait.
+- **Recovery code:** shown once during setup (five groups of four characters). If the PIN is forgotten, "Forgot PIN?" accepts the code, opens the app and asks for a new PIN. A new code can be issued from the padlock menu, which cancels the old one.
+- **Backup file:** "Back up to a file" saves one encrypted file with the tasks and reminders. It can be restored on any device, during setup or later, with the PIN, passphrase or recovery code that was in use when it was made. Nobody else can open it.
+- **If both the PIN and the recovery code are lost,** the data on that device cannot be recovered by anyone. The only option is to erase it and start again, or restore an older backup whose PIN or code is still known.
+- The lock needs HTTPS (or localhost). Opened as a plain file, where the browser offers no encryption, the app runs without it.
+
+How it works: the tasks are encrypted with a random AES-256-GCM data key. That key is stored only in wrapped form, three ways: under a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations), under a key derived the same way from the recovery code, and optionally under a secret the device releases after a successful biometric check (WebAuthn PRF). Changing the PIN re-wraps the same data key, so the other two keep working. A backup file is the same structure with the tasks and reminders inside.
 
 ## Security
 
@@ -55,7 +57,7 @@ What protects what, and where the limits are.
 
 | Data | Where it lives | Protection |
 |---|---|---|
-| Fixed and To Do tasks | This device only | With a PIN or passphrase: AES-256-GCM under a random data key, which is stored only wrapped by a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations) and optionally by a biometric key. Without one: still AES-256-GCM, under a non-extractable device key held in IndexedDB, so browser storage never contains readable text. |
+| Fixed and To Do tasks | This device only | With a PIN or passphrase: AES-256-GCM under a random data key, which is stored only wrapped by a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations) and optionally by a biometric key. A lock is required, so there is no unprotected state. |
 | Reminder text | This device, and the server as ciphertext | End-to-end encrypted with the device key. The server cannot read it. On the device it is stored under the same device key and can be shown while Daily is locked. |
 | Reminder schedule and ticks, push address, time zone | This device and the server | The server needs these to notify on time, so its running code can read them. In its database they are stored only encrypted (AES-256-GCM, key held as a Cloudflare secret, each value bound to its device and column), so a copy of the database alone reveals nothing. |
 
@@ -72,7 +74,8 @@ Parameters follow the OWASP Password Storage, Cryptographic Storage, HTTP Header
 
 Known limits:
 
-- Without a PIN, the device key sits on the same device as the data. That keeps readable text out of storage and stops a script from exporting the key, but anyone who can open Daily in this browser profile sees the tasks. A PIN or passphrase is what protects against another person using the device.
+- Reminders are not behind the PIN: they are encrypted under a device key that sits on the same device, so their notifications can be shown while Daily is locked. Someone with full access to the browser profile could read reminder names.
+- The recovery code is as powerful as the PIN. Anyone who has it together with the device or a backup file can open the tasks.
 - The code is public and runs in the browser, so it can be read by anyone. Nothing here depends on the code being secret; the protection comes from keys that are never in the code.
 - Whoever controls the GitHub repository or the Cloudflare account can change the code the app serves. Two-factor sign-in on both accounts is part of the app's security.
 - OWASP prefers Argon2id over PBKDF2 where available; browsers do not offer it natively, so PBKDF2 at the recommended work factor is used.
