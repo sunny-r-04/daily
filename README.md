@@ -24,7 +24,8 @@ Tasks are stored in the browser on the device you use (localStorage). There is n
 The padlock in the top-right corner sets a PIN of 4 to 12 digits.
 
 - With a PIN set, Daily asks for it every time it is opened, and locks after 2 minutes in the background.
-- The tasks are stored encrypted (AES-GCM, key derived from the PIN with PBKDF2, 600,000 rounds). The PIN itself is never stored, so the lock cannot be skipped by reading the browser's storage.
+- The tasks are stored encrypted with a random AES-GCM data key. That key is stored only in wrapped form, protected by a key derived from the PIN (PBKDF2, 600,000 rounds). The PIN itself is never stored, so the lock cannot be skipped by reading the browser's storage.
+- Biometric unlock (Face ID, fingerprint, Windows Hello) can be added from the padlock menu once a PIN is set. It uses the device's built-in passkey authenticator: a successful face or fingerprint check releases a secret (the WebAuthn PRF extension) that unwraps the same data key. It is set up per device, the PIN always remains as the fallback, and changing the PIN keeps it working. On a device or browser without PRF support the option reports that it cannot be used; nothing weaker is substituted.
 - After 5 wrong tries there is a growing wait before the next try.
 - A forgotten PIN cannot be recovered. "Forgot PIN?" erases the tasks on that device and removes the PIN.
 - A short PIN can still be guessed by someone who copies the stored data and tries every combination on their own machine. Use 6 or more digits if that matters to you.
