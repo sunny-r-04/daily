@@ -50,10 +50,11 @@ The padlock in the top-right corner sets a PIN of 4 to 12 digits.
 
 ## Running it
 
-Live at https://daily.sunnyreddy.workers.dev.
+Live at https://dailytab.pages.dev.
 
 - `app/` is the app: plain HTML, CSS and JavaScript with no build step. Served over HTTPS it can be installed and works offline. On a host without the server it still works, minus notifications.
-- `server/` is a Cloudflare Worker with a D1 database. It serves `app/` as static files, the API under `/api`, and runs the reminder check every minute.
+- `server/` is a Cloudflare Worker (`daily`) with a D1 database. It handles the API under `/api` and runs the reminder check every minute. It has no public address of its own.
+- The public address is a Cloudflare Pages project (`dailytab`, configured by the `wrangler.jsonc` in the repo root). It serves `app/`, and `functions/api/` forwards `/api/*` to the worker through a service binding, so the app and its API share one address.
 
 ```
 cd server
@@ -62,7 +63,8 @@ npx wrangler d1 execute daily-push --local --file schema.sql
 npx wrangler dev --port 8787      # app + API at http://localhost:8787
 npm test                          # scheduling rules
 node test/api.mjs                 # API, against the dev server
-npx wrangler deploy
+npx wrangler deploy               # the worker (API + minute timer)
+cd .. && npx wrangler pages deploy --branch main   # the app
 ```
 
 Local development needs a `server/.dev.vars` with `VAPID_PUBLIC`, `VAPID_PRIVATE`, `ACTION_KEY` and `PUSH_DRY="1"` (dry-run: pushes are recorded instead of sent). In production the two private values are Cloudflare secrets.

@@ -1,0 +1,8 @@
+{
+  // Cloudflare Pages project: the public address of Daily (https://dailytab.pages.dev).
+  // It serves the static app from app/, and functions/api/ forwards /api/* to the "daily" worker in server/.
+  "name": "dailytab",
+  "pages_build_output_dir": "app",
+  "compatibility_date": "2026-11-01",
+  "services": [{ "binding": "API", "service": "daily" }]
+}
