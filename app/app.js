@@ -220,6 +220,7 @@ function rowHtml(list, it, isNext, isPast) {
 let lastMinute = "";
 function render() {
   if (locked) return;
+  if (wantTab) { state.tab = wantTab; wantTab = null; }   // opened from a notification
   // Remember which control had focus so keyboard users keep their place.
   const a = document.activeElement, row = a && a.closest && a.closest(".row");
   const keep = row && { id: row.dataset.id, cls: ["chk", "del", "txt", "time"].find(c => a.classList.contains(c)) };
@@ -291,6 +292,7 @@ function render() {
       $(".done-list", col).innerHTML = state.showDone ? done.map(i => rowHtml(list, i)).join("") : "";
     }
   }
+  renderReminders();
   for (const b of document.querySelectorAll(".tabs button"))
     b.setAttribute("aria-current", b.dataset.tab === state.tab);
 
@@ -327,9 +329,10 @@ function showToast(text, withUndo) {
   toastTimer = setTimeout(hideToast, withUndo ? 6000 : 2500);
 }
 function hideToast() { clearTimeout(toastTimer); $("#toast").hidden = true; undoStack = []; }
+const arr = list => (list === "reminders" ? rem.list : state[list]);
 function removeItem(list, item) {
-  const index = state[list].indexOf(item);
-  state[list].splice(index, 1);
+  const index = arr(list).indexOf(item);
+  arr(list).splice(index, 1);
   undoStack.push({ list, item, index });
 }
 function showUndo() {
@@ -337,18 +340,21 @@ function showUndo() {
   showToast(n === 1 ? `Deleted "${undoStack[0].item.text}"` : `Deleted ${n} tasks`, true);
 }
 $("#toast button").addEventListener("click", () => {
+  let reminders = false;
   while (undoStack.length) {
     const u = undoStack.pop();
-    state[u.list].splice(Math.min(u.index, state[u.list].length), 0, u.item);
+    arr(u.list).splice(Math.min(u.index, arr(u.list).length), 0, u.item);
+    reminders = reminders || u.list === "reminders";
   }
   hideToast();
   commit();
+  if (reminders) remCommit();
 });
 
 // ---------- editing ----------
 const ctx = el => {
   const row = el.closest(".row"), list = el.closest(".col").dataset.list;
-  return { list, item: row && state[list].find(i => i.id === row.dataset.id) };
+  return { list, item: row && arr(list).find(i => i.id === row.dataset.id) };
 };
 
 function editText(el) {
@@ -388,6 +394,7 @@ main.addEventListener("submit", e => {
   const form = e.target, list = form.closest(".col").dataset.list;
   let text = form.elements.text.value.trim();
   if (!text) { form.reset(); form.elements.text.focus(); return; }
+  if (list === "reminders") return remDialog({ text });   // a reminder also needs a schedule: ask for it next
   const id = newId();
   if (list === "fixed") {
     let time = form.elements.time.value;
@@ -422,9 +429,19 @@ main.addEventListener("click", e => {
     if (matchMedia("(hover: none)").matches) try { input.showPicker(); } catch {}
     return;
   }
+  const act = t.closest("[data-rem]");
+  if (act) return ({ on: enablePush, off: disablePush, test: testPush })[act.dataset.rem]();
   if (!t.closest(".row")) return;
   const { list, item } = ctx(t);
   if (!item) return;
+
+  if (list === "reminders") {
+    if (t.closest(".chk")) remTick(item, 1);
+    else if (t.closest(".undo-tick")) remTick(item, -1);
+    else if (t.closest(".del")) { removeItem(list, item); remCommit(); showUndo(); }
+    else if (t.closest(".txt")) remDialog(item);
+    return;
+  }
 
   if (t.closest(".chk")) {
     if (list === "fixed") item.doneOn = isDone(list, item) ? null : dayKey();
@@ -453,7 +470,11 @@ let cancelEdit = false;
 main.addEventListener("keydown", e => {
   const t = e.target;
   if (t.classList.contains("txt") && !t.isContentEditable) {
-    if (e.key === "Enter" || e.key === "F2") { e.preventDefault(); editText(t); }
+    if (e.key === "Enter" || e.key === "F2") {
+      e.preventDefault();
+      const c = ctx(t);
+      if (c.list === "reminders") remDialog(c.item); else editText(t);
+    }
     return;
   }
   if (t.name === "time" && t.form) {
@@ -680,6 +701,272 @@ dlgForm.addEventListener("submit", async e => {
     change: "PIN changed.", remove: "PIN removed." }[mode], false);
 });
 
+// ---------- reminders ----------
+// A reminder is { id, text, kind: "at", time, lead } or { id, text, kind: "every", every, start, end }
+// (all times in minutes after midnight). Each occurrence in a day is a "slot"; ticks count slots done today.
+// Reminders are kept outside the PIN encryption, because the notification's Done and Snooze buttons
+// have to work while Daily is locked. Notifications are delivered by the push server in server/.
+const REM_KEY = "daily.reminders";
+const API = self.DAILY_API || "";
+const LEADS = [[0, "At the time"], [5, "5 minutes before"], [15, "15 minutes before"], [30, "30 minutes before"]];
+const hm = t => { const [h, m] = t.split(":"); return +h * 60 + +m; };
+const toHM = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+const clock = m => fmtTime(toHM(m));
+const span = m => m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+const randId = n => { let s = ""; for (const b of crypto.getRandomValues(new Uint8Array(n))) s += (b % 36).toString(36); return s; };
+const remSlots = r => {
+  if (r.kind === "at") return [r.time];
+  const out = [];
+  for (let m = r.start; m <= r.end && out.length < 100; m += r.every) out.push(m);
+  return out;
+};
+
+function loadRem() {
+  let r = null;
+  try { r = JSON.parse(localStorage.getItem(REM_KEY)); } catch {}
+  if (!r || !Array.isArray(r.list)) r = { list: [], ticks: { day: dayKey(), counts: {} }, device: null, sub: null, dirty: false, synced: true };
+  return r;
+}
+let rem = loadRem(), remVer = 0, wantTab = new URLSearchParams(location.search).get("tab") === "reminders" ? "reminders" : null;
+const saveRem = () => localStorage.setItem(REM_KEY, JSON.stringify(rem));
+const remToday = () => { if (rem.ticks.day !== dayKey()) { rem.ticks = { day: dayKey(), counts: {} }; saveRem(); } return rem.ticks.counts; };
+function remCommit() { rem.dirty = true; remVer++; saveRem(); render(); syncSoon(); }
+
+function remTick(item, by) {
+  const counts = remToday(), max = remSlots(item).length, n = counts[item.id] || 0;
+  counts[item.id] = max === 1 && by > 0 && n ? 0 : Math.max(0, Math.min(max, n + by));   // a single-slot reminder toggles
+  remCommit();
+  if (counts[item.id] > n) { const c = $(`.row[data-id="${item.id}"] .chk`); if (c) c.classList.add("pop"); }
+}
+
+const pushCapable = () => !!API && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const pushOn = () => pushCapable() && !!rem.sub && Notification.permission === "granted";
+
+function renderReminders() {
+  const col = $('.col[data-list="reminders"]'), counts = remToday(), now = hm(nowHM());
+  const items = [...rem.list].sort((a, b) => remSlots(a)[0] - remSlots(b)[0]);
+  let total = 0, done = 0;
+  $(".list", col).innerHTML = items.map(r => {
+    const slots = remSlots(r), n = Math.min(counts[r.id] || 0, slots.length), all = n >= slots.length;
+    total += slots.length; done += n;
+    const upcoming = slots.slice(n).find(m => m >= now);
+    const sub = r.kind === "at"
+      ? `${clock(r.time)} · ${r.lead ? `${r.lead} min before` : "at the time"}`
+      : `Every ${span(r.every)} · ${clock(r.start)} to ${clock(r.end)}${all ? "" : upcoming !== undefined ? ` · next ${clock(upcoming)}` : " · no more today"}`;
+    return `<li class="row rem${all ? " done" : ""}" data-id="${r.id}">
+      <button class="chk" type="button" role="checkbox" aria-checked="${all}" aria-label="Done"></button>
+      <span class="txt" tabindex="0" title="Click to change"><b>${esc(r.text)}</b><small>${sub}</small></span>
+      ${slots.length > 1 ? `<span class="prog">${n}/${slots.length}</span>${n ? `<button class="undo-tick" type="button" aria-label="Undo one" title="Undo one">−</button>` : ""}` : ""}
+      <button class="del" type="button" aria-label="Delete" title="Delete">${ICON.x}</button>
+    </li>`;
+  }).join("") || `<li class="empty"><b>Daily reminders</b>Get nudged at a set time, like medicine at 9 PM,<br>or through the day, like water every 3 hours.</li>`;
+
+  const count = $(".count", col), left = total - done;
+  count.textContent = !total ? "" : left ? `${done} of ${total} done` : `All ${total} done`;
+  count.classList.toggle("all", !!total && !left);
+  col.classList.toggle("is-empty", !total);
+  $(".meter i", col).style.width = total ? `${(done / total) * 100}%` : "0";
+  $('.tabs [data-tab="reminders"] .badge').textContent = left || "";
+
+  // Notification status, shown under the list once there is something to be reminded of.
+  const notice = $(".notice", col), ios = /iPhone|iPad/.test(ua), installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  const btn = (act, label) => `<button type="button" data-rem="${act}">${label}</button>`;
+  let html = "";
+  if (!rem.list.length && !rem.sub) html = "";
+  else if (!pushCapable()) html = ios && !installed
+    ? "To get notifications on iPhone, add Daily to your Home Screen (Share, then Add to Home Screen) and open it from there."
+    : "Notifications aren't available in this browser. Reminders still show in this list.";
+  else if (Notification.permission === "denied") html = "Notifications are blocked for Daily. Allow them in your browser's site settings, then reopen Daily.";
+  else if (pushOn()) html = `<span>${rem.synced ? "Notifications are on." : "Notifications are on, but the last change has not reached the server yet. It will retry."}</span>${btn("test", "Send test")}${btn("off", "Turn off")}`;
+  else html = `<span>Get notified even when Daily is closed.</span>${btn("on", "Turn on notifications")}`;
+  notice.hidden = !html;
+  notice.innerHTML = html;
+}
+
+// ----- reminder dialog: add or change -----
+const remDlg = $("#remDialog"), remForm = $("#remDialog form");
+function remDialog(item) {
+  const editing = !!item.id, r = { kind: "at", time: 540, lead: 15, every: 180, start: 480, end: 1320, ...item };
+  const hours = r.every % 60 === 0;
+  remForm.dataset.id = item.id || "";
+  remForm.innerHTML = `<h2>${editing ? "Change reminder" : "New reminder"}</h2>
+    <label>Remind me to<input name="text" maxlength="200" value="${esc(r.text || "")}"></label>
+    <div class="seg" role="radiogroup" aria-label="How often">
+      <label><input type="radio" name="kind" value="at"${r.kind === "at" ? " checked" : ""}><span>At a set time</span></label>
+      <label><input type="radio" name="kind" value="every"${r.kind === "every" ? " checked" : ""}><span>Through the day</span></label>
+    </div>
+    <div class="fields k-at">
+      <label>Time<input name="time" type="time" value="${toHM(r.time)}"></label>
+      <label>Notify me<select name="lead">${LEADS.map(([v, l]) => `<option value="${v}"${v === r.lead ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+    </div>
+    <div class="fields k-every">
+      <label class="wide">Every<span class="pair"><input name="n" type="number" min="1" max="1440" inputmode="numeric" value="${hours ? r.every / 60 : r.every}">
+        <select name="unit" aria-label="Unit"><option value="60"${hours ? " selected" : ""}>hours</option><option value="1"${hours ? "" : " selected"}>minutes</option></select></span></label>
+      <label>From<input name="start" type="time" value="${toHM(r.start)}"></label>
+      <label>Until<input name="end" type="time" value="${toHM(r.end)}"></label>
+    </div>
+    <p class="preview"></p>
+    <p class="err" role="alert"></p>
+    <div class="actions">
+      ${editing ? `<button type="button" class="danger" data-go="delete">Delete</button>` : ""}
+      <span class="grow"></span>
+      <button type="button" data-go="close">Cancel</button><button class="primary" type="submit">${editing ? "Save" : "Add reminder"}</button>
+    </div>`;
+  remPreview();
+  if (!remDlg.open) remDlg.showModal();
+  remForm.elements[editing ? "text" : "time"].focus();
+}
+
+// Reads the form. Returns { reminder } or { error, field }.
+function remRead() {
+  const f = remForm.elements, text = f.text.value.trim();
+  if (!text) return { error: "Say what to remind you of.", field: "text" };
+  if (f.kind.value === "at") {
+    if (!f.time.value) return { error: "Pick a time.", field: "time" };
+    return { reminder: { text, kind: "at", time: hm(f.time.value), lead: +f.lead.value } };
+  }
+  const every = Math.round(+f.n.value * +f.unit.value);
+  if (!(every >= 15)) return { error: "The shortest interval is 15 minutes.", field: "n" };
+  if (every > 1440) return { error: "The longest interval is 24 hours.", field: "n" };
+  if (!f.start.value || !f.end.value) return { error: "Pick the hours it should run between.", field: "start" };
+  const start = hm(f.start.value), end = hm(f.end.value);
+  if (start > end) return { error: "\"Until\" must be later than \"From\".", field: "end" };
+  return { reminder: { text, kind: "every", every, start, end } };
+}
+
+function remPreview() {
+  remForm.dataset.kind = remForm.elements.kind.value;
+  const { reminder: r } = remRead(), p = $(".preview", remForm);
+  if (!r) { p.textContent = ""; return; }
+  if (r.kind === "at") { p.textContent = `One notification a day at ${clock(Math.max(0, r.time - r.lead))}.`; return; }
+  const s = remSlots(r);
+  p.textContent = `${s.length} a day: ${s.slice(0, 6).map(clock).join(", ")}${s.length > 6 ? ` … ${clock(s[s.length - 1])}` : ""}.`;
+}
+remForm.addEventListener("input", remPreview);
+remForm.addEventListener("click", e => {
+  const go = e.target.closest("[data-go]"); if (!go) return;
+  if (go.dataset.go === "delete") {
+    const item = rem.list.find(r => r.id === remForm.dataset.id);
+    if (item) { removeItem("reminders", item); remCommit(); showUndo(); }
+  }
+  remDlg.close();
+});
+remForm.addEventListener("submit", e => {
+  e.preventDefault();
+  const { reminder, error, field } = remRead();
+  if (error) { $(".err", remForm).textContent = error; remForm.elements[field].focus(); return; }
+  const id = remForm.dataset.id, first = !rem.list.length;
+  if (id) {
+    const i = rem.list.findIndex(r => r.id === id);
+    if (i >= 0) rem.list[i] = { id, ...reminder };
+    const counts = remToday();
+    if (counts[id]) counts[id] = Math.min(counts[id], remSlots(reminder).length);
+  } else {
+    if (rem.list.length >= 50) { $(".err", remForm).textContent = "50 reminders is the limit. Delete one first."; return; }
+    rem.list.push({ id: randId(12), ...reminder });
+    const add = $('.col[data-list="reminders"] .add'); add.reset();
+  }
+  remDlg.close();
+  remCommit();
+  // First reminder: ask for notification permission now, while this click still counts as the user's request.
+  if (first && pushCapable() && !rem.sub && Notification.permission !== "denied") enablePush();
+});
+
+// ----- notifications: subscribe, sync, test -----
+const unb64url = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const tzName = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
+const isEditing = () => !!(document.activeElement && document.activeElement.matches("[contenteditable], .time-edit"));
+const deviceCall = (method, path = "", body) => fetch(`${API}/d/${rem.device.id}${path}`, {
+  method, headers: { "content-type": "application/json", authorization: `Bearer ${rem.device.secret}` }, ...(body && { body: JSON.stringify(body) }) });
+
+let syncTimer, syncing = false;
+const syncSoon = () => { clearTimeout(syncTimer); syncTimer = setTimeout(remSync, 500); };
+// Sends the reminder list (and today's ticks, if they changed here) and takes back the server's ticks,
+// which include any made with a notification's Done button.
+async function remSync() {
+  if (!pushOn() || !rem.device) return;
+  if (syncing) return syncSoon();
+  syncing = true;
+  const ver = remVer, sendTicks = rem.dirty;
+  remToday();
+  try {
+    const res = await deviceCall("PUT", "", { sub: rem.sub, tz: tzName(), reminders: rem.list, ...(sendTicks && { ticks: rem.ticks }) });
+    if (!res.ok) throw new Error(res.status);
+    const j = await res.json();
+    if (ver === remVer) {
+      if (j.day === dayKey()) rem.ticks = { day: j.day, counts: j.ticks || {} };
+      rem.dirty = false;
+    }
+    rem.synced = true;
+  } catch { rem.synced = false; }
+  syncing = false;
+  saveRem();
+  if (!isEditing()) render();
+  if (ver !== remVer) syncSoon();
+}
+
+async function subscribe() {
+  const reg = await navigator.serviceWorker.ready;
+  const { key } = await (await fetch(`${API}/vapid`)).json();
+  const opts = { userVisibleOnly: true, applicationServerKey: unb64url(key) };
+  try { return await reg.pushManager.subscribe(opts); }
+  catch {
+    // An older subscription made with a different server key blocks a new one: drop it and retry once.
+    const old = await reg.pushManager.getSubscription();
+    if (old) await old.unsubscribe();
+    return reg.pushManager.subscribe(opts);
+  }
+}
+
+async function enablePush() {
+  if (!pushCapable()) return;
+  if ((await Notification.requestPermission()) !== "granted") return render();
+  try {
+    rem.sub = (await subscribe()).toJSON();
+    rem.device = rem.device || { id: randId(24), secret: randId(40) };
+    rem.dirty = true; remVer++;
+    saveRem();
+    await remSync();
+    showToast(rem.synced ? "Notifications are on." : "Notifications are on, but the server could not be reached yet.", false);
+  } catch {
+    showToast("Could not turn on notifications. Check your connection and try again.", false);
+  }
+  render();
+}
+
+async function disablePush() {
+  try { if (rem.device) await deviceCall("DELETE"); } catch {}
+  try { const s = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch {}
+  rem.sub = null; rem.device = null; rem.synced = true;
+  saveRem(); render();
+  showToast("Notifications are off. Reminders stay in this list.", false);
+}
+
+async function testPush() {
+  await remSync();
+  let ok = false;
+  try { ok = (await deviceCall("POST", "/test", {})).ok; } catch {}
+  showToast(ok ? "Test sent. It should arrive within a few seconds." : "The test could not be sent. Check your connection.", false);
+}
+
+// The browser can replace or drop a subscription on its own; keep the server's copy current.
+async function checkSubscription() {
+  if (!pushCapable() || !rem.sub || Notification.permission !== "granted") return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const s = (await reg.pushManager.getSubscription()) || (await subscribe());
+    if (s.endpoint !== rem.sub.endpoint) { rem.sub = s.toJSON(); rem.dirty = true; remVer++; saveRem(); }
+  } catch {}
+  remSync();
+}
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", e => {
+  const type = e.data && e.data.type;
+  if (type === "reminders-changed") remSync();
+  if (type === "open-reminders") { wantTab = "reminders"; if (!isEditing()) render(); remSync(); }
+});
+addEventListener("online", remSync);
+
 // ---------- day change, minute change, auto-lock, other tabs ----------
 function tick() {
   if (locked) return;
@@ -691,6 +978,7 @@ let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
   if (cryptoKey && hiddenAt && Date.now() - hiddenAt >= AUTOLOCK_MS) lockNow(); else tick();
+  remSync();   // pick up ticks made from notifications while Daily was in the background
 });
 setInterval(tick, 20000);
 addEventListener("storage", async e => {
@@ -715,4 +1003,4 @@ addEventListener("storage", async e => {
 if (hasLock() && canLock) showLockScreen();
 else { state = loadPlain(); rollover(); render(); }
 
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").then(checkSubscription).catch(() => {});

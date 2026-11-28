@@ -1,0 +1,19 @@
+{
+  "name": "daily",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  // the app itself: static files from ../app. Anything that is not a file there (i.e. /api/...) runs the worker.
+  "assets": { "directory": "../app" },
+  // run the reminder check every minute
+  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "daily-push", "database_id": "daaa678e-5bac-406b-9b3b-1893164a3dc4" }
+  ],
+  "vars": {
+    // other sites allowed to call the API from a browser (the app itself is same-origin and needs none)
+    "ALLOWED_ORIGINS": "https://sunny-r-04.github.io",
+    "VAPID_SUBJECT": "https://daily.sunnyreddy.workers.dev/",
+    // public half of the push signing key; the private half and ACTION_KEY are secrets (wrangler secret put)
+    "VAPID_PUBLIC": "BAneFL9X_ziO0Ou1m_n0WXqM9i9JmVn__qdyIZtcVPpVS0nFm66j3SEF3m10T411Y2LUaBfreWm245h0Sg305n4"
+  }
+}

@@ -30,7 +30,7 @@ input:focus-visible, .txt[contenteditable]:focus-visible { outline: 0; }
 
 /* ---------- page ---------- */
 body[data-layout="A"] { --w: 600px; }
-body[data-layout="B"] { --w: 1000px; }
+body[data-layout="B"] { --w: 1320px; }
 body[data-layout="C"] { --w: 480px; }
 .top { max-width: var(--w); margin: 0 auto; padding: 28px 20px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
@@ -49,9 +49,11 @@ main { max-width: var(--w); margin: 0 auto; padding: 0 16px 40px; display: grid;
 .layouts button[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
 
 /* A and C show one list at a time; B shows both */
-body:not([data-layout="B"])[data-tab="fixed"] .col[data-list="todo"],
-body:not([data-layout="B"])[data-tab="todo"] .col[data-list="fixed"] { display: none; }
+body:not([data-layout="B"])[data-tab="fixed"] .col:not([data-list="fixed"]),
+body:not([data-layout="B"])[data-tab="todo"] .col:not([data-list="todo"]),
+body:not([data-layout="B"])[data-tab="reminders"] .col:not([data-list="reminders"]) { display: none; }
 @media (min-width: 720px) { body[data-layout="B"] main { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 1100px) { body[data-layout="B"] main { grid-template-columns: 1fr 1fr 1fr; } }
 
 /* ---------- list card ---------- */
 .col { background: var(--card); border-radius: 16px; overflow: hidden; padding-bottom: 8px; box-shadow: var(--shadow); }
@@ -249,7 +251,7 @@ body[data-locked] > :not(#lock) { display: none !important; }
 .lock-card img { justify-self: center; border-radius: 16px; margin-bottom: 4px; }
 .lock-card h2 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
 .lock-card p { margin: 0; color: var(--muted); font-size: 14px; }
-.lock-card input, dialog input {
+.lock-card input, #pinDialog input {
   height: 48px; border-radius: 12px; padding: 0 14px; background: var(--card); border: 1.5px solid var(--line);
   font-size: 20px; letter-spacing: .3em; width: 100%;
 }
@@ -276,6 +278,39 @@ dialog .err { margin-top: 10px; }
 .menu { display: grid; gap: 8px; margin-top: 16px; }
 .menu button { height: 46px; padding: 0 14px; border-radius: 10px; background: var(--field); text-align: left; font-weight: 600; }
 @media (hover: hover) { .menu button:hover, .actions button:not(.primary):hover { background: var(--line); color: var(--text); } }
+
+/* ---------- reminders ---------- */
+.rem .txt { display: grid; gap: 1px; padding: 9px 6px; cursor: pointer; }
+.rem .txt b { font-weight: 400; }
+.rem .txt small { font-size: 12.5px; color: var(--muted); text-decoration: none; }
+.rem.done .txt b { color: var(--muted); text-decoration: line-through; }
+.rem.done .txt { text-decoration: none; }
+.prog { flex: none; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rem:not(.done) .prog { color: var(--accent); font-weight: 600; }
+.undo-tick { flex: none; width: 32px; height: 32px; border-radius: 8px; color: var(--muted); font-size: 20px; line-height: 1; }
+.notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 12px 6px; padding: 10px 12px; border-radius: 12px; background: var(--field); font-size: 13px; color: var(--muted); line-height: 1.45; }
+.notice span { flex: 1 1 180px; }
+.notice button { flex: none; height: 34px; padding: 0 12px; border-radius: 9px; font-weight: 600; color: var(--accent); background: var(--card); }
+@media (hover: hover) { .undo-tick:hover { background: var(--hover); color: var(--text); } .notice button:hover { background: var(--accent-soft); } }
+
+#remDialog input:not([type="radio"]), #remDialog select {
+  height: 44px; width: 100%; min-width: 0; padding: 0 12px; border-radius: 10px; background: var(--field); border: 1.5px solid var(--line);
+  font: inherit; color: var(--text);
+}
+#remDialog input:focus, #remDialog select:focus { border-color: var(--accent); outline: 0; }
+#remDialog .seg { display: flex; gap: 4px; margin-top: 16px; padding: 4px; border-radius: 12px; background: var(--line); }
+#remDialog .seg label { flex: 1; margin: 0; display: block; }
+#remDialog .seg input { position: absolute; opacity: 0; pointer-events: none; }
+#remDialog .seg span { display: grid; place-items: center; height: 38px; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; }
+#remDialog .seg input:checked + span { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .1); }
+#remDialog .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+#remDialog .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+#remDialog .fields .wide { grid-column: 1 / -1; }
+#remDialog .pair { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; }
+#remDialog form[data-kind="at"] .k-every, #remDialog form[data-kind="every"] .k-at { display: none; }
+#remDialog .preview { margin-top: 14px; min-height: 21px; color: var(--accent); }
+#remDialog .grow { flex: 1; }
+#remDialog .danger { color: var(--danger); }
 
 /* ---------- phone ---------- */
 @media (max-width: 719px) {

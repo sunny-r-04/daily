@@ -17,7 +17,24 @@ Three layouts, switchable from the top-right corner: **Tabs**, **Split** and **T
 - Fixed is grouped by time of day: tasks without a time first ("Any time"), then Morning, Afternoon and Evening. The next task coming up today is highlighted.
 - The Timeline layout adds a progress ring, a line showing the current time, and a streak: the number of days in a row on which every fixed task was ticked.
 
-Tasks are stored in the browser on the device you use (localStorage). There is no account and no sync.
+Fixed and To Do tasks are stored in the browser on the device you use (localStorage). There is no account and no sync.
+
+## Reminders
+
+A third list for things you want to be nudged about every day.
+
+- **At a set time:** for example "Take medicine" at 9:00 PM. Each one has its own lead time: at the time, or 5, 15 (default) or 30 minutes before.
+- **Through the day:** for example "Drink water" every 3 hours between 8 AM and 10 PM. Any interval from 15 minutes up; it fires on fixed clock slots from the start time.
+- Each occurrence can be ticked, so a repeating reminder shows progress such as 3/5. Ticks reset at midnight.
+- Ticking an occurrence before it is due skips its notification.
+- Notifications carry **Done** and **Snooze 10 min** buttons where the platform supports them (Android, Windows). On iPhone, Daily must be added to the Home Screen to receive notifications at all, and there are no buttons: tap the notification and tick in the app.
+
+Notifications are delivered by the small server in `server/`, because a web app cannot schedule a notification for a time when it is closed. This is the one part of Daily that leaves the device:
+
+- The server stores, per device: the browser's push address, the time zone, the reminder list including its text, and today's ticks. No name, email or account.
+- A device is a random id plus a secret the device made up; the server keeps only a hash of the secret.
+- Reminders are kept outside the PIN encryption, so the notification buttons work while Daily is locked. The Reminders list itself is still hidden behind the lock screen.
+- Turning notifications off, or removing the last reminder, deletes or deactivates the device's record. Records with no contact for 90 days are deleted.
 
 ## PIN lock
 
@@ -33,5 +50,19 @@ The padlock in the top-right corner sets a PIN of 4 to 12 digits.
 
 ## Running it
 
-Plain HTML, CSS and JavaScript with no build step. Open `index.html`, or serve the folder from any static host.
-Served over HTTPS it can be installed as an app and works offline.
+Live at https://daily.sunnyreddy.workers.dev.
+
+- `app/` is the app: plain HTML, CSS and JavaScript with no build step. Served over HTTPS it can be installed and works offline. On a host without the server it still works, minus notifications.
+- `server/` is a Cloudflare Worker with a D1 database. It serves `app/` as static files, the API under `/api`, and runs the reminder check every minute.
+
+```
+cd server
+npm install
+npx wrangler d1 execute daily-push --local --file schema.sql
+npx wrangler dev --port 8787      # app + API at http://localhost:8787
+npm test                          # scheduling rules
+node test/api.mjs                 # API, against the dev server
+npx wrangler deploy
+```
+
+Local development needs a `server/.dev.vars` with `VAPID_PUBLIC`, `VAPID_PRIVATE`, `ACTION_KEY` and `PUSH_DRY="1"` (dry-run: pushes are recorded instead of sent). In production the two private values are Cloudflare secrets.

@@ -2,106 +2,25 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Daily</title>
-<meta name="theme-color" content="#f3f4f7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png">
-<link rel="apple-touch-icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily has moved</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f3f4f7; color: #1a1c20;
+    font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; text-align: center; }
+  @media (prefers-color-scheme: dark) { body { background: #131417; color: #eceef2; } a.old { color: #9096a1; } }
+  main { max-width: 380px; }
+  h1 { font-size: 24px; margin: 0 0 8px; }
+  p { margin: 0 0 20px; color: #6f7480; }
+  a.new { display: inline-block; padding: 12px 20px; border-radius: 12px; background: #3b5bdb; color: #fff; font-weight: 600; text-decoration: none; }
+  a.old { display: block; margin-top: 18px; font-size: 14px; color: #6f7480; }
+</style>
 </head>
-<body data-tab="fixed" data-layout="A">
-
-<header class="top">
-  <div>
-    <h1>Today</h1>
-    <p id="date"></p>
-  </div>
-  <div class="tools">
-    <div class="layouts" role="group" aria-label="Layout">
-      <button type="button" data-layout="A" title="Classic tabs">Tabs</button>
-      <button type="button" data-layout="B" title="Side by side">Split</button>
-      <button type="button" data-layout="C" title="Day timeline">Timeline</button>
-    </div>
-    <button id="lockBtn" type="button" aria-label="Set a PIN" title="Set a PIN" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path class="shackle" d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>
-    </button>
-  </div>
-</header>
-
-<nav class="tabs" aria-label="Lists">
-  <button type="button" data-tab="fixed">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-    <span>Fixed</span><span class="badge"></span>
-  </button>
-  <button type="button" data-tab="todo">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
-    <span>To Do</span><span class="badge"></span>
-  </button>
-</nav>
-
+<body>
 <main>
-  <section class="col" data-list="fixed" aria-label="Fixed">
-    <div class="head"><h2>Fixed</h2><span class="count"></span></div>
-    <div class="meter"><i></i></div>
-    <div class="hero">
-      <div class="ring-wrap">
-        <svg class="ring" viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="27"/><circle class="bar" cx="32" cy="32" r="27" pathLength="100"/></svg>
-        <span class="pct"></span>
-      </div>
-      <div class="hero-text"><b class="hero-count"></b><span class="hero-next"></span></div>
-      <span class="streak" hidden></span>
-    </div>
-    <form class="add" autocomplete="off">
-      <span class="plus" aria-hidden="true">+</span>
-      <input name="text" placeholder="Add a fixed task" aria-label="Add a fixed task" enterkeyhint="done" maxlength="200">
-      <span class="parsed" title="Time understood from what you typed" hidden></span>
-      <button class="clock" type="button" aria-label="Set a time" title="Set a time">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-      </button>
-      <input name="time" type="time" aria-label="Time (optional)" hidden>
-      <button class="go" type="submit">Add</button>
-    </form>
-    <ul class="list timeline"></ul>
-  </section>
-
-  <section class="col" data-list="todo" aria-label="To Do">
-    <div class="head"><h2>To Do</h2><span class="count"></span></div>
-    <div class="meter"><i></i></div>
-    <form class="add" autocomplete="off">
-      <span class="plus" aria-hidden="true">+</span>
-      <input name="text" placeholder="Add a task" aria-label="Add a task" enterkeyhint="done" maxlength="200">
-      <button class="go" type="submit">Add</button>
-    </form>
-    <ul class="list"></ul>
-    <div class="done-bar" hidden>
-      <button class="done-toggle" type="button"></button>
-      <button class="clear-done" type="button">Clear</button>
-    </div>
-    <ul class="list done-list"></ul>
-  </section>
+  <h1>Daily has moved</h1>
+  <p>The app now lives at a new address, where reminders with notifications also work.</p>
+  <a class="new" href="https://daily.sunnyreddy.workers.dev/">Open Daily</a>
+  <a class="old" href="app/">Open the old copy here (tasks saved at this address)</a>
 </main>
-
-<div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
-
-<!-- PIN: set / change / remove -->
-<dialog id="pinDialog"><form autocomplete="off"></form></dialog>
-
-<!-- Lock screen, shown instead of the app while a PIN is set and not yet entered -->
-<div id="lock" hidden>
-  <form class="lock-card" autocomplete="off">
-    <img src="icon-192.png" alt="" width="64" height="64">
-    <h2>Daily is locked</h2>
-    <p>Enter your PIN to see your tasks.</p>
-    <input name="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" aria-label="PIN" placeholder="PIN">
-    <button class="primary" type="submit">Unlock</button>
-    <button class="secondary" type="button" id="bioBtn" hidden></button>
-    <p class="err" role="alert"></p>
-    <button class="link" type="button" id="forgot">Forgot PIN?</button>
-  </form>
-</div>
-
-<script src="app.js"></script>
 </body>
 </html>
