@@ -17,6 +17,36 @@ const same = (a, b) => { if (typeof a !== "string" || typeof b !== "string" || a
 const SECURITY_HEADERS = { "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'", "Cross-Origin-Resource-Policy": "same-origin" };
 
+// ---------- encryption of stored rows ----------
+// Everything a device row holds (push address, time zone, schedule, ticks, snoozes) is encrypted with
+// AES-256-GCM before it is written, under a key that exists only as a Worker secret (DATA_KEY). A copy
+// of the database on its own is therefore unreadable. Each value is bound to its device and column, so
+// ciphertext cannot be moved between rows.
+const b64 = bytes => { let s = ""; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let dataKey = null;
+const getKey = async env => (dataKey ||= await crypto.subtle.importKey("raw", unb64(env.DATA_KEY), "AES-GCM", false, ["encrypt", "decrypt"]));
+async function seal(env, id, col, value) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`${id}|${col}`) }, await getKey(env), enc.encode(JSON.stringify(value)));
+  return `e1:${b64(iv)}.${b64(ct)}`;
+}
+async function unseal(env, id, col, stored, fallback) {
+  if (typeof stored !== "string" || !stored.startsWith("e1:")) return fallback;
+  try {
+    const [iv, ct] = stored.slice(3).split(".");
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv), additionalData: enc.encode(`${id}|${col}`) }, await getKey(env), unb64(ct));
+    return JSON.parse(new TextDecoder().decode(plain)) ?? fallback;
+  } catch { return fallback; }
+}
+// A database row with its encrypted columns opened.
+async function openRow(env, row) {
+  if (!row) return null;
+  const get = (col, fallback) => unseal(env, row.id, col, row[col], fallback);
+  return { id: row.id, secret: row.secret, sub: await get("sub", null), tz: await get("tz", "UTC"),
+    reminders: await get("reminders", []), st: await get("st", null), snoozes: await get("snoozes", []) };
+}
+
 // Signed token carried inside each notification so its Done / Snooze buttons work without the device secret.
 async function actionToken(env, id, rid, day, slot) {
   const key = await crypto.subtle.importKey("raw", enc.encode(env.ACTION_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -42,7 +72,7 @@ async function sendPush(env, dev, data, ttl = 1800) {
     await env.DB.prepare("INSERT INTO outbox (device, data, at) VALUES (?, ?, ?)").bind(dev.id, JSON.stringify(data), Date.now()).run();
     return 201;
   }
-  const sub = parse(dev.sub, null);
+  const sub = dev.sub;
   try {
     const topic = data.rid ? String(data.rid).slice(0, 32) : undefined;
     const init = await buildPushPayload({ data, options: { ttl, urgency: "high", ...(topic && { topic }) } }, sub,
@@ -61,10 +91,12 @@ async function payloadFor(env, dev, r, slot, day, snoozed) {
 async function tick(env) {
   const now = new Date(), em = epochMin();
   const { results } = await env.DB.prepare("SELECT * FROM devices WHERE active = 1").all();
-  await Promise.allSettled(results.map(async dev => {
-    const reminders = parse(dev.reminders, []), snoozes = parse(dev.snoozes, []);
+  await Promise.allSettled(results.map(async row => {
+    const dev = await openRow(env, row);
+    if (!dev.sub) return;                                     // unreadable row: leave it for the 90-day cleanup
+    const { reminders, snoozes } = dev;
     const local = localNow(dev.tz, now);
-    const before = dayState(parse(dev.st, null), local.day);
+    const before = dayState(dev.st, local.day);
     const out = due(reminders, before, snoozes, local, em);
     let gone = false;
     for (const s of out.send) {
@@ -72,10 +104,10 @@ async function tick(env) {
       if (status === 404 || status === 410) gone = true;      // the browser dropped this subscription
     }
     if (gone) return env.DB.prepare("DELETE FROM devices WHERE id = ?").bind(dev.id).run();
-    const st = JSON.stringify(out.st), sn = JSON.stringify(out.snoozes);
-    if (st !== dev.st || sn !== dev.snoozes)
+    if (JSON.stringify(out.st) !== JSON.stringify(dev.st) || JSON.stringify(out.snoozes) !== JSON.stringify(snoozes))
       await env.DB.prepare("UPDATE devices SET st = ?, snoozes = ?, active = ? WHERE id = ?")
-        .bind(st, sn, reminders.length || out.snoozes.length ? 1 : 0, dev.id).run();
+        .bind(await seal(env, dev.id, "st", out.st), await seal(env, dev.id, "snoozes", out.snoozes),
+          reminders.length || out.snoozes.length ? 1 : 0, dev.id).run();
   }));
   // once a day: forget devices that have not been in touch for 90 days
   if (em % 1440 === 7) await env.DB.prepare("DELETE FROM devices WHERE seen < ?").bind(Date.now() - 90 * 86400000).run();
@@ -109,10 +141,10 @@ async function handle(req, env) {
     const { id, rid, slot, day, token, action } = body;
     if (![id, rid, day, token].every(v => typeof v === "string") || !Number.isInteger(slot)) return json({ error: "bad request" }, 400);
     if (!same(token, await actionToken(env, id, rid, day, slot))) return json({ error: "forbidden" }, 403);
-    const dev = await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first();
+    const dev = await openRow(env, await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first());
     if (!dev) return json({ error: "unknown device" }, 404);
-    const local = localNow(dev.tz), st = dayState(parse(dev.st, null), local.day);
-    let snoozes = parse(dev.snoozes, []);
+    const local = localNow(dev.tz), st = dayState(dev.st, local.day);
+    let snoozes = dev.snoozes;
     if (action === "done") {
       if (day === local.day) st.ticks[rid] = Math.max(st.ticks[rid] || 0, slot + 1);
       snoozes = snoozes.filter(s => !(s.rid === rid && s.slot === slot));
@@ -121,7 +153,7 @@ async function handle(req, env) {
       snoozes.push({ rid, slot, day, at: epochMin() + SNOOZE_MIN });
     } else return json({ error: "bad action" }, 400);
     await env.DB.prepare("UPDATE devices SET st = ?, snoozes = ?, active = 1, seen = ? WHERE id = ?")
-      .bind(JSON.stringify(st), JSON.stringify(snoozes), Date.now(), id).run();
+      .bind(await seal(env, id, "st", st), await seal(env, id, "snoozes", snoozes), Date.now(), id).run();
     return json({ ok: true, day: st.day, ticks: st.ticks });
   }
 
@@ -138,7 +170,7 @@ async function handle(req, env) {
   const id = m[1], secret = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (secret.length < 20 || secret.length > 100) return json({ error: "unauthorized" }, 401);
   const hash = await sha256(secret);
-  const dev = await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first();
+  const dev = await openRow(env, await env.DB.prepare("SELECT * FROM devices WHERE id = ?").bind(id).first());
   if (dev && !same(dev.secret, hash)) return json({ error: "unauthorized" }, 401);
 
   if (req.method === "DELETE" && !m[2]) {
@@ -158,7 +190,7 @@ async function handle(req, env) {
     const okSub = sub && typeof sub.endpoint === "string" && /^https:\/\//.test(sub.endpoint) && sub.endpoint.length < 1000
       && sub.keys && typeof sub.keys.p256dh === "string" && typeof sub.keys.auth === "string";
     if (!okSub || !reminders || !validTz(body.tz)) return json({ error: "invalid" }, 400);
-    const local = localNow(body.tz), st = dayState(dev ? parse(dev.st, null) : null, local.day);
+    const local = localNow(body.tz), st = dayState(dev ? dev.st : null, local.day);
     const ids = new Set(reminders.map(r => r.id));
     if (body.ticks && body.ticks.day === local.day && body.ticks.counts && typeof body.ticks.counts === "object") {
       st.ticks = {};
@@ -167,15 +199,15 @@ async function handle(req, env) {
     for (const k of Object.keys(st.ticks)) if (!ids.has(k)) delete st.ticks[k];
     for (const k of Object.keys(st.sent)) if (!ids.has(k)) delete st.sent[k];
     // A reminder added or re-timed mid-day must not fire for slots that are already in the past.
-    const prev = new Map((dev ? parse(dev.reminders, []) : []).map(r => [r.id, timing(r)]));
+    const prev = new Map((dev ? dev.reminders : []).map(r => [r.id, timing(r)]));
     const fresh = reminders.filter(r => prev.get(r.id) !== timing(r));
     for (const r of fresh) st.sent[r.id] = slots(r).filter(f => f < local.minute - 1).length;
-    const snoozes = (dev ? parse(dev.snoozes, []) : []).filter(s => ids.has(s.rid));
-    const subJson = JSON.stringify({ endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } });
+    const snoozes = (dev ? dev.snoozes : []).filter(s => ids.has(s.rid));
+    const cleanSub = { endpoint: sub.endpoint, expirationTime: null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } };
     await env.DB.prepare(`INSERT INTO devices (id, secret, sub, tz, reminders, st, snoozes, active, seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
       ON CONFLICT(id) DO UPDATE SET sub = ?3, tz = ?4, reminders = ?5, st = ?6, snoozes = ?7, active = ?8, seen = ?9`)
-      .bind(id, hash, subJson, body.tz, JSON.stringify(reminders), JSON.stringify(st), JSON.stringify(snoozes),
-        reminders.length || snoozes.length ? 1 : 0, Date.now()).run();
+      .bind(id, hash, await seal(env, id, "sub", cleanSub), await seal(env, id, "tz", body.tz), await seal(env, id, "reminders", reminders),
+        await seal(env, id, "st", st), await seal(env, id, "snoozes", snoozes), reminders.length || snoozes.length ? 1 : 0, Date.now()).run();
     return json({ ok: true, day: st.day, ticks: st.ticks });
   }
   return json({ error: "not found" }, 404);

@@ -270,6 +270,8 @@ dialog h2 { margin: 0 0 6px; font-size: 19px; }
 dialog p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
 dialog label { display: grid; gap: 6px; margin-top: 14px; font-size: 13px; color: var(--muted); }
 dialog input { background: var(--field); }
+dialog label.check { display: flex; align-items: flex-start; gap: 10px; margin-top: 14px; color: var(--text); font-size: 14px; line-height: 1.4; cursor: pointer; }
+#pinDialog label.check input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; padding: 0; accent-color: var(--accent); }
 dialog .warn { margin-top: 14px; font-size: 13px; padding: 10px 12px; border-radius: 10px; background: var(--field); }
 dialog .err { margin-top: 10px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

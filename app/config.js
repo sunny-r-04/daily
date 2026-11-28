@@ -40,6 +40,18 @@ self.DailyVault = (() => {
   }
 
   return {
+    // For data kept on this device: nothing is written to browser storage in readable form.
+    // seal() returns "enc:<ciphertext>"; unseal() gives back the parsed value, or null if it cannot be read.
+    async seal(json) {
+      try { return "enc:" + await this.encrypt(json); }
+      catch { return json; }                       // no IndexedDB / crypto here (e.g. opened as a file): store as is
+    },
+    async unseal(stored) {
+      try {
+        if (!stored) return null;
+        return JSON.parse(stored.startsWith("enc:") ? await this.decrypt(stored.slice(4)) : stored);   // older data was plain
+      } catch { return null; }
+    },
     keyId: async () => (await get(true)).id,
     async encrypt(text) {
       const { key } = await get(true), iv = crypto.getRandomValues(new Uint8Array(12));

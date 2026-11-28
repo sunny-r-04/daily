@@ -46,7 +46,7 @@ export function sanitize(list) {
     if (!r || typeof r.id !== "string" || !/^[a-z0-9]{1,32}$/i.test(r.id) || seen.has(r.id)) return null;
     // ciphertext only: base64url of a 12-byte IV plus AES-GCM output. Plain text is never accepted.
     const enc = r.enc;
-    if (typeof enc !== "string" || !/^[A-Za-z0-9_-]{40,700}$/.test(enc) || "text" in r) return null;
+    if (typeof enc !== "string" || !/^[A-Za-z0-9_-]{38,700}$/.test(enc) || "text" in r) return null;
     if (r.kind === "at") {
       if (!int(r.time, 0, 1439) || !LEADS.includes(r.lead)) return null;
       out.push({ id: r.id, enc, kind: "at", time: r.time, lead: r.lead });

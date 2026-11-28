@@ -55,9 +55,11 @@ What protects what, and where the limits are.
 
 | Data | Where it lives | Protection |
 |---|---|---|
-| Fixed and To Do tasks | This device only | With a PIN: AES-256-GCM under a random data key, which is stored only wrapped by a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations) and optionally by a biometric key. Without a PIN: stored as plain text in the browser. |
-| Reminder text | This device, and the server as ciphertext | End-to-end encrypted with a device-only key. On the device itself it is readable, so notifications can show it while Daily is locked. |
-| Reminder schedule and ticks | This device and the server | Visible to the server; needed to send notifications at the right time. |
+| Fixed and To Do tasks | This device only | With a PIN or passphrase: AES-256-GCM under a random data key, which is stored only wrapped by a key derived from the PIN (PBKDF2-HMAC-SHA256, 600,000 iterations) and optionally by a biometric key. Without one: still AES-256-GCM, under a non-extractable device key held in IndexedDB, so browser storage never contains readable text. |
+| Reminder text | This device, and the server as ciphertext | End-to-end encrypted with the device key. The server cannot read it. On the device it is stored under the same device key and can be shown while Daily is locked. |
+| Reminder schedule and ticks, push address, time zone | This device and the server | The server needs these to notify on time, so its running code can read them. In its database they are stored only encrypted (AES-256-GCM, key held as a Cloudflare secret, each value bound to its device and column), so a copy of the database alone reveals nothing. |
+
+The lock accepts either a PIN (6 to 12 digits) or a passphrase (8 characters or more, letters allowed). A passphrase is far harder to guess from a stolen copy of the data.
 
 Hardening in place:
 
@@ -70,7 +72,9 @@ Parameters follow the OWASP Password Storage, Cryptographic Storage, HTTP Header
 
 Known limits:
 
-- Without a PIN, anyone who can use this browser profile can read the tasks. Set a PIN for real protection.
+- Without a PIN, the device key sits on the same device as the data. That keeps readable text out of storage and stops a script from exporting the key, but anyone who can open Daily in this browser profile sees the tasks. A PIN or passphrase is what protects against another person using the device.
+- The code is public and runs in the browser, so it can be read by anyone. Nothing here depends on the code being secret; the protection comes from keys that are never in the code.
+- Whoever controls the GitHub repository or the Cloudflare account can change the code the app serves. Two-factor sign-in on both accounts is part of the app's security.
 - OWASP prefers Argon2id over PBKDF2 where available; browsers do not offer it natively, so PBKDF2 at the recommended work factor is used.
 - A PIN is short. Six digits is one million combinations, which an attacker holding a copy of the encrypted data could try offline. Use more digits if that matters.
 - The wrong-PIN delay is enforced by the app, so it slows someone using the app, not someone attacking a copy of the data.
@@ -95,4 +99,4 @@ npx wrangler deploy               # the worker (API + minute timer)
 cd .. && npx wrangler pages deploy --branch main   # the app
 ```
 
-Local development needs a `server/.dev.vars` with `VAPID_PUBLIC`, `VAPID_PRIVATE`, `ACTION_KEY` and `PUSH_DRY="1"` (dry-run: pushes are recorded instead of sent). In production the two private values are Cloudflare secrets.
+Local development needs a `server/.dev.vars` with `VAPID_PUBLIC`, `VAPID_PRIVATE`, `ACTION_KEY`, `DATA_KEY` (32 random bytes, base64) and `PUSH_DRY="1"` (dry-run: pushes are recorded instead of sent). In production the three private values are Cloudflare secrets.

@@ -33,11 +33,11 @@ function normalize(s) {
   if (!LAYOUTS.includes(s.layout)) s.layout = "A";
   return s;
 }
-function loadPlain() {
-  let s = null;
-  try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
-  return normalize(s);
-}
+// Without a PIN the tasks are still stored encrypted, under this device's own key (DailyVault in config.js).
+// That keeps readable text out of browser storage; a PIN is what protects against someone using the device.
+const loadTasks = async () => normalize(await DailyVault.unseal(localStorage.getItem(KEY)));
+const writeDevice = async (key, json) => localStorage.setItem(key, await DailyVault.seal(json));
+let booting = true;        // stored data is still being read; nothing may be written yet
 let state = normalize(null);
 let locked = false;        // lock screen is showing; nothing is in memory
 let cryptoKey = null;      // AES key while unlocked with a PIN
@@ -58,7 +58,7 @@ const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 const aes = iv => ({ name: "AES-GCM", iv });
 const readBlob = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)); } catch { return null; } };
-const metaOf = b => ({ salt: b.salt, iter: b.iter, pin: b.pin, ...(b.bio ? { bio: b.bio } : {}) });
+const metaOf = b => ({ salt: b.salt, iter: b.iter, pin: b.pin, ...(b.kind ? { kind: b.kind } : {}), ...(b.bio ? { bio: b.bio } : {}) });
 let dekRaw = null;         // raw data key while unlocked (needed to re-wrap it for a new PIN or biometrics)
 
 async function deriveKey(pin, salt, iter) {
@@ -157,10 +157,10 @@ async function bioOpen() {
 
 let saveChain = Promise.resolve();
 function save() {
-  if (locked) return;
-  if (!cryptoKey) { localStorage.setItem(KEY, JSON.stringify(state)); return; }
+  if (locked || booting) return;
   const json = JSON.stringify(state);
-  saveChain = saveChain.then(() => writeEncrypted(json)).catch(() => {});
+  // With a PIN: under the PIN-protected data key. Without: under the device key. Never as readable text.
+  saveChain = saveChain.then(() => (cryptoKey ? writeEncrypted(json) : writeDevice(KEY, json))).catch(() => {});
 }
 
 // A fixed task is done only if it was ticked today, so it resets by itself at midnight.
@@ -545,7 +545,10 @@ function showLockScreen() {
   lockEl.hidden = false;
   lockForm.reset();
   $(".err", lockForm).textContent = "";
-  const blob = readBlob(), bioBtn = $("#bioBtn");
+  const blob = readBlob(), bioBtn = $("#bioBtn"), pass = !!(blob && blob.kind === "pass"), pinInput = lockForm.elements.pin;
+  pinInput.inputMode = pass ? "text" : "numeric"; pinInput.maxLength = pass ? 64 : 12;
+  pinInput.placeholder = pass ? "Passphrase" : "PIN"; pinInput.setAttribute("aria-label", pinInput.placeholder);
+  $("p", lockForm).textContent = `Enter your ${pass ? "passphrase" : "PIN"} to see your tasks.`;
   bioBtn.hidden = !(blob && blob.bio && window.PublicKeyCredential);
   bioBtn.textContent = `Unlock with ${bioName}`;
   lockForm.elements.pin.focus();
@@ -615,12 +618,15 @@ $("#forgot").addEventListener("click", () => {
 });
 
 function pinDialog(mode) {
-  const field = (name, label) => `<label>${label}<input name="${name}" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off"></label>`;
+  // The current secret may be a PIN or a passphrase; new ones start as a PIN and can be switched with the checkbox.
+  const pass = !!(lockMeta && lockMeta.kind === "pass");
+  const field = (name, label, text) => `<label>${label}<input name="${name}" type="password" autocomplete="off" ${text ? `inputmode="text" maxlength="64"` : `inputmode="numeric" maxlength="12"`}></label>`;
+  const strong = `<label class="check"><input type="checkbox" name="strong">Use a passphrase with letters instead (much harder to guess)</label>`;
   const forms = {
-    set: ["Set a PIN", "Daily will ask for this PIN every time it is opened, and your tasks will be stored encrypted on this device.",
-      field("new", "New PIN (6 to 12 digits)") + field("again", "Repeat PIN"), "Set PIN"],
-    change: ["Change PIN", "", field("cur", "Current PIN") + field("new", "New PIN (6 to 12 digits)") + field("again", "Repeat new PIN"), "Change PIN"],
-    remove: ["Remove PIN", "Your tasks will no longer be locked or encrypted.", field("cur", "Current PIN"), "Remove PIN"],
+    set: ["Set a PIN", "Daily will ask for this every time it is opened. It is what keeps your tasks unreadable to anyone else using this device.",
+      field("new", `<span data-new>New PIN (6 to 12 digits)</span>`) + field("again", "Repeat it") + strong, "Set PIN"],
+    change: ["Change PIN", "", field("cur", pass ? "Current passphrase" : "Current PIN", pass) + field("new", `<span data-new>New PIN (6 to 12 digits)</span>`) + field("again", "Repeat it") + strong, "Change PIN"],
+    remove: ["Remove PIN", "Your tasks will stay encrypted on this device, but anyone who can open Daily here will be able to read them.", field("cur", pass ? "Current passphrase" : "Current PIN", pass), "Remove PIN"],
   };
   if (mode === "menu") {
     dlgForm.innerHTML = `<h2>PIN lock is on</h2>
@@ -647,6 +653,18 @@ function pinDialog(mode) {
 }
 
 $("#lockBtn").addEventListener("click", () => pinDialog(cryptoKey ? "menu" : "set"));
+
+// Switching between a digits-only PIN and a passphrase changes what the two "new" fields accept.
+dlgForm.addEventListener("change", e => {
+  if (e.target.name !== "strong") return;
+  const on = e.target.checked;
+  for (const n of ["new", "again"]) {
+    const i = dlgForm.elements[n];
+    i.value = ""; i.inputMode = on ? "text" : "numeric"; i.maxLength = on ? 64 : 12;
+  }
+  $("[data-new]", dlgForm).textContent = on ? "New passphrase (at least 8 characters)" : "New PIN (6 to 12 digits)";
+  dlgForm.elements.new.focus();
+});
 
 dlgForm.addEventListener("click", async e => {
   const go = e.target.closest("[data-go]"); if (!go) return;
@@ -675,9 +693,10 @@ dlgForm.addEventListener("submit", async e => {
   const mode = dlgForm.dataset.mode, v = n => (dlgForm.elements[n] ? dlgForm.elements[n].value : "");
   const btn = $(".primary", dlgForm), label = btn.textContent;
   const fail = (msg, name) => { $(".err", dlgForm).textContent = msg; btn.disabled = false; btn.textContent = label; if (dlgForm.elements[name]) dlgForm.elements[name].focus(); };
+  const strong = !!(dlgForm.elements.strong && dlgForm.elements.strong.checked);
   if (mode !== "remove") {
-    if (!PIN_OK.test(v("new"))) return fail("Use 6 to 12 digits.", "new");
-    if (v("new") !== v("again")) return fail("The two PINs do not match.", "again");
+    if (strong ? v("new").length < 8 || v("new").length > 64 : !PIN_OK.test(v("new"))) return fail(strong ? "Use at least 8 characters." : "Use 6 to 12 digits.", "new");
+    if (v("new") !== v("again")) return fail("The two do not match.", "again");
   }
   btn.disabled = true; btn.textContent = "Working…";
   await saveChain;
@@ -685,13 +704,13 @@ dlgForm.addEventListener("submit", async e => {
 
   if (mode === "remove") {
     cryptoKey = null; dekRaw = null; lockMeta = null;      // also drops biometric unlock
-    localStorage.setItem(KEY, JSON.stringify(state));
+    await writeDevice(KEY, JSON.stringify(state));         // back to the device key; still not readable text
     localStorage.removeItem(LOCK_KEY);
   } else {
     const salt = rnd(16), kek = await deriveKey(v("new"), salt, PBKDF2_ITER);
     if (mode === "set") { dekRaw = rnd(32); cryptoKey = await importDek(dekRaw); lockMeta = {}; }
     // Changing the PIN re-wraps the same data key, so biometric unlock keeps working.
-    lockMeta = { ...lockMeta, salt: b64(salt), iter: PBKDF2_ITER, pin: await wrapDek(kek, dekRaw) };
+    lockMeta = { ...lockMeta, salt: b64(salt), iter: PBKDF2_ITER, pin: await wrapDek(kek, dekRaw), kind: strong ? "pass" : "pin" };
     await writeEncrypted(JSON.stringify(state));
     localStorage.removeItem(KEY);
   }
@@ -722,14 +741,19 @@ const remSlots = r => {
   return out;
 };
 
-function loadRem() {
-  let r = null;
-  try { r = JSON.parse(localStorage.getItem(REM_KEY)); } catch {}
-  if (!r || !Array.isArray(r.list)) r = { list: [], ticks: { day: dayKey(), counts: {} }, device: null, sub: null, dirty: false, synced: true };
-  return r;
+const emptyRem = () => ({ list: [], ticks: { day: dayKey(), counts: {} }, device: null, sub: null, dirty: false, synced: true });
+async function loadRem() {
+  const r = await DailyVault.unseal(localStorage.getItem(REM_KEY));
+  return r && Array.isArray(r.list) ? r : emptyRem();
 }
-let rem = loadRem(), remVer = 0, wantTab = new URLSearchParams(location.search).get("tab") === "reminders" ? "reminders" : null;
-const saveRem = () => localStorage.setItem(REM_KEY, JSON.stringify(rem));
+let rem = emptyRem(), remVer = 0, wantTab = new URLSearchParams(location.search).get("tab") === "reminders" ? "reminders" : null;
+// Stored under the device key, like tasks without a PIN. Writes are queued so they land in order.
+let remChain = Promise.resolve();
+function saveRem() {
+  if (booting) return;
+  const json = JSON.stringify(rem);
+  remChain = remChain.then(() => writeDevice(REM_KEY, json)).catch(() => {});
+}
 const remToday = () => { if (rem.ticks.day !== dayKey()) { rem.ticks = { day: dayKey(), counts: {} }; saveRem(); } return rem.ticks.counts; };
 function remCommit() { rem.dirty = true; remVer++; saveRem(); render(); syncSoon(); }
 
@@ -990,7 +1014,7 @@ document.addEventListener("visibilitychange", () => {
 });
 setInterval(tick, 20000);
 addEventListener("storage", async e => {
-  if (e.key === KEY && !cryptoKey && !locked && e.newValue) { state = loadPlain(); render(); }
+  if (e.key === KEY && !cryptoKey && !locked && !booting && e.newValue) { state = await loadTasks(); render(); }
   if (e.key !== LOCK_KEY) return;
   // Another tab saved with the same PIN: take its data. Anything else (PIN set, changed, removed): start over.
   if (cryptoKey && e.newValue) {
@@ -1008,7 +1032,15 @@ addEventListener("storage", async e => {
 });
 
 // ---------- start ----------
-if (hasLock() && canLock) showLockScreen();
-else { state = loadPlain(); rollover(); render(); }
+(async () => {
+  const rawTasks = localStorage.getItem(KEY), rawRem = localStorage.getItem(REM_KEY);
+  rem = await loadRem();
+  if (hasLock() && canLock) { booting = false; showLockScreen(); }
+  else { state = await loadTasks(); booting = false; rollover(); render(); }
+  // Data written by an older version as readable text is re-saved encrypted straight away.
+  if (rawTasks && !rawTasks.startsWith("enc:") && !locked) save();
+  if (rawRem && !rawRem.startsWith("enc:")) saveRem();
+  checkSubscription();
+})();
 
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").then(checkSubscription).catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});
